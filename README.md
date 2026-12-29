@@ -8,7 +8,7 @@ use it at https://bloodcloak.tijn.dev
 
 ## build and run
 
-you need blood 0.0.25 and python3
+you need blood 0.0.26 and python3
 
 ```sh
 ./build.sh
@@ -29,7 +29,7 @@ the config file is `bloodcloak.json`, or the path in `BLOODCLOAK_CONFIG`. if the
 
 ## deploy
 
-a push to `main` deploys to https://bloodcloak.tijn.dev through Cloudflare Workers Builds. it makes the image from the `Dockerfile` and runs `wrangler deploy`
+a push to `main` deploys to https://bloodcloak.tijn.dev through Cloudflare Workers Builds. it makes the image from the `Dockerfile` and runs `npx wrangler@4 deploy`
 
 `worker/index.js` passes each request to one container, and holds its configuration. the container stops after 10 minutes without requests, so the first request after that is slower
 

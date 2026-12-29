@@ -16,5 +16,4 @@ lib/cfg/build_info.blood
 !.gitkeep
 
 # cloudflare
-node_modules
 .wrangler

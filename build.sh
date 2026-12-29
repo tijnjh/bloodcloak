@@ -1,5 +1,5 @@
 #!/bin/sh
-# build ./bloodcloak. needs blood 0.0.25, python3 and, for the first build, curl
+# build ./bloodcloak. needs blood 0.0.26, python3 and, for the first build, curl
 set -eu
 cd "$(dirname "$0")"
 
