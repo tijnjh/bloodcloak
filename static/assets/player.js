@@ -55,14 +55,16 @@ if (next) {
   audio.addEventListener("ended", gonext);
 }
 
-// the embed page has a waveform, but not the buttons
-if (audio.hasAttribute("waveform") && document.querySelector(".play-button")) {
+// the embed page has a waveform, but not the player bar
+if (audio.hasAttribute("waveform") && document.querySelector(".player")) {
   var svg = document.querySelector(".waveform");
   var wrapper = document.querySelector(".waveform-wrapper");
   var clip = document.querySelector("#wf-p rect");
-  var path2 = svg.querySelector("path").cloneNode(false);
   var timeStart = document.querySelector(".waveform-start");
-  var playButton = document.querySelector(".play-button");
+  var playButtons = document.querySelectorAll(".play-button");
+  var seekInput = document.querySelector(".track-seek");
+  var timeNow = document.querySelector(".track-time");
+  var nextButton = document.querySelector(".track-next");
   var volumeInput = document.querySelector(".track-volume");
   var repeatButton = document.querySelector(".track-repeat");
   var savedVolume = ~~JSON.parse(localStorage.getItem("volume") || "100");
@@ -120,29 +122,59 @@ if (audio.hasAttribute("waveform") && document.querySelector(".play-button")) {
     el.innerHTML = formatTime(el.dataset.time);
   });
 
-  path2.setAttribute("clip-path", "url(#wf-p)");
-  svg.appendChild(path2);
+  if (nextButton) {
+    nextButton.addEventListener("click", function (e) {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      gonext();
+    });
+  }
 
-  if (audio && svg && clip) {
+  // without a waveform the bar still controls the track
+  if (audio) {
     audio.classList.add("hidden");
 
-    clip.setAttribute("width", "0");
-    wrapper.style.cursor = "pointer";
+    if (svg && clip) {
+      var path2 = svg.querySelector("path").cloneNode(false);
+      path2.setAttribute("clip-path", "url(#wf-p)");
+      svg.appendChild(path2);
+      clip.setAttribute("width", "0");
+      wrapper.style.cursor = "pointer";
+    } else {
+      wrapper.classList.add("hidden");
+    }
 
     var dragging = false;
     var raf = null;
 
-    playButton.addEventListener("click", () => {
-      if (audio.paused) {
-        audio.play();
-      } else {
-        audio.pause();
-      }
+    playButtons.forEach((el) => {
+      el.addEventListener("click", () => {
+        if (audio.paused) {
+          audio.play();
+        } else {
+          audio.pause();
+        }
+      });
     });
 
+    function showState(playing) {
+      playButtons.forEach((el) => {
+        el.classList.toggle("playing", playing);
+        el.classList.toggle("paused", !playing);
+        el.setAttribute("aria-label", playing ? "Pause" : "Play");
+      });
+    }
+
     function updateUI() {
-      clip.setAttribute("width", (audio.currentTime / audio.duration) * 200);
-      timeStart.innerText = formatTime(~~audio.currentTime);
+      var part = audio.currentTime / audio.duration;
+      var now = formatTime(~~audio.currentTime);
+      if (clip) clip.setAttribute("width", part * 200);
+      timeStart.innerText = now;
+      timeNow.innerText = now;
+      seekInput.max = ~~audio.duration;
+      seekInput.value = audio.currentTime;
+      seekInput.setAttribute("aria-valuetext", now);
+      seekInput.style.setProperty("--v", part * 100 + "%");
     }
 
     function updateProgress() {
@@ -158,15 +190,11 @@ if (audio.hasAttribute("waveform") && document.querySelector(".play-button")) {
 
     audio.addEventListener("play", function () {
       if (!raf) raf = requestAnimationFrame(updateProgress);
-      playButton.classList.remove("paused");
-      playButton.classList.add("playing");
-      playButton.setAttribute("aria-label", "Pause");
+      showState(true);
     });
 
     audio.addEventListener("pause", function () {
-      playButton.classList.remove("playing");
-      playButton.classList.add("paused");
-      playButton.setAttribute("aria-label", "Play");
+      showState(false);
     });
 
     // audio.addEventListener("pause", function() {
@@ -186,6 +214,12 @@ if (audio.hasAttribute("waveform") && document.querySelector(".play-button")) {
       audio.currentTime = pct * audio.duration;
       updateUI();
     }
+
+    seekInput.addEventListener("input", function () {
+      if (!audio.duration) return;
+      audio.currentTime = seekInput.value;
+      updateUI();
+    });
 
     wrapper.addEventListener("mousedown", function (e) {
       e.preventDefault();

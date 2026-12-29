@@ -32,7 +32,9 @@ pub fn base(mut o: std.bytes.Bytes, p: cfg.Preferences, title: str, content: std
     }
     o.push_str("<button class=\"header-search-submit\" type=\"submit\">Search</button></form>")
     sound_button(mut o)
-    o.push_str("</header><main>")
+    o.push_str("</header>")
+    side_bar(mut o, title)
+    o.push_str("<main>")
     o.push_bytes(content.view_of())
     o.push_str("</main><script defer src=\"/_/static/ui.js\"></script></body></html>")
 }

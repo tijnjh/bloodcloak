@@ -13,10 +13,11 @@ pub fn selection(mut o: std.bytes.Bytes, a: app.State, title: str, p: sc.Paginat
             }
             o.push_str(" <h2>")
             gostd.html.push_escape(mut o, s.title)
-            o.push_str("</h2>")
+            o.push_str("</h2><div class=\"cards shelf\">")
             for pl in s.items.collection {
                 user_playlist_track_item(mut o, a, pl)?
             }
+            o.push_str("</div>")
         }
     }
 }

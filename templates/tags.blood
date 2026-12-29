@@ -28,10 +28,11 @@ pub fn recent_tracks(mut o: std.bytes.Bytes, a: app.State, tag: str, p: sc.Pagin
     if p.collection.is_empty() {
         o.push_str("<p>no more tracks</p>")
     } else {
+        tracks_open(mut o, 0)
         for track in p.collection {
             track_item(mut o, a, track, true, "")?
         }
-        o.push_str(" ")
+        o.push_str("</div>")
         if p.next_href != "" {
             o.push_str("<a class=\"btn\" href=\"")
             o.push_str("?pagination=")
@@ -52,10 +53,11 @@ pub fn popular_tracks(mut o: std.bytes.Bytes, a: app.State, tag: str, p: sc.Pagi
     if p.collection.is_empty() {
         o.push_str("<p>no more tracks</p>")
     } else {
+        tracks_open(mut o, 0)
         for track in p.collection {
             track_item(mut o, a, track, true, "")?
         }
-        o.push_str(" ")
+        o.push_str("</div>")
         if p.next_href != "" {
             o.push_str("<a class=\"btn\" href=\"")
             o.push_str("?pagination=")
@@ -78,10 +80,11 @@ pub fn tagged_playlists(mut o: std.bytes.Bytes, a: app.State, tag: str, p: sc.Pa
             o.push_str("<p>no more results</p>")
         }
     } else {
+        o.push_str("<div class=\"cards\">")
         for playlist in p.collection {
             playlist_item(mut o, a, playlist, true)?
         }
-        o.push_str(" ")
+        o.push_str("</div>")
         if p.next_href != "" && p.collection.len().to_i64() != p.total {
             o.push_str("<a class=\"btn\" href=\"")
             o.push_str("?pagination=")

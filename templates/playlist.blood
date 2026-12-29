@@ -44,41 +44,23 @@ pub fn playlist_item(mut o: std.bytes.Bytes, a: app.State, playlist: sc.Playlist
 }
 
 pub fn playlist(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, p: sc.Playlist) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<div class=\"hero-section\">")
-    if p.artwork != "" {
-        o.push_str("<img src=\"")
-        push_url(mut o, p.artwork)
-        o.push_str("\">")
+    hero_open(mut o, if p.album { "Album" } else { "Playlist" }, p.title, "", p.artwork)
+    byline_author(mut o, p.author)
+    byline_text(mut o, year(p.created_at))
+    byline_text(mut o, "${p.tracks_count()} tracks")
+    byline_text(mut o, "${misc.humanize_number(p.likes)} likes")
+    hero_close(mut o)
+    o.push_str("<div class=\"actions\">")
+    if !p.tracks.is_empty() {
+        play_link(mut o, next_link(.None, p.tracks[0], .Some(p.clone()), prefs.default_autoplay_mode, ""))
     }
-    o.push_str("<div><h1>")
-    gostd.html.push_escape(mut o, p.title)
-    o.push_str("</h1>")
-    user_item(mut o, a, p.author)?
-    o.push_str("<a class=\"btn out\" href=\"")
-    o.push_str("https://soundcloud.com")
+    o.push_str("<a class=\"btn out\" href=\"https://soundcloud.com")
     gostd.html.push_escape(mut o, p.href())
-    o.push_str("\">view on soundcloud</a></div></div>")
-    description(mut o, a, prefs, p.description, [])?
-    o.push_str("<dl><dt>Tracks</dt><dd>")
-    o.push_str("${p.tracks_count()}")
-    o.push_str("</dd>")
-    if p.tag_list != "" {
-        o.push_str("<dt>Tags</dt><dd>")
-        gostd.html.push_escape(mut o, sc.tag_list_parser(p.tag_list))
-        o.push_str("</dd>")
-    }
-    if p.created_at != "" {
-        o.push_str("<dt>Created</dt><dd>")
-        gostd.html.push_escape(mut o, misc.try_format_rfc3339(p.created_at))
-        o.push_str("</dd>")
-    }
-    o.push_str("<dt>Last modified</dt><dd>")
-    gostd.html.push_escape(mut o, misc.try_format_rfc3339(p.last_modified))
-    o.push_str("</dd><dt>Likes</dt><dd>")
-    gostd.html.push_escape(mut o, misc.humanize_number(p.likes))
-    o.push_str("</dd><dt>Reposts</dt><dd>")
-    gostd.html.push_escape(mut o, misc.humanize_number(p.reposts))
-    o.push_str("</dd></dl><div>")
+    o.push_str("\">view on soundcloud</a></div><div class=\"columns\"><div>")
+
+    // the page after the first one goes on with the numbers
+    let missing = p.missing_tracks.split(",").count({ id => id != "" })
+    tracks_open(mut o, std.num.max(p.tracks_count() - missing.to_i64() - p.tracks.len().to_i64(), 0) + 1)
     for track in p.tracks {
         if prefs.autoplay_next_track {
             track_item(mut o, a, track, true, playlist_link(track, p))?
@@ -93,6 +75,24 @@ pub fn playlist(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, p:
         gostd.html.push_escape(mut o, gostd.url.query_escape(p.missing_tracks))
         o.push_str("\" rel=\"noreferrer\">more tracks</a>")
     }
+    o.push_str("</div><aside>")
+    description(mut o, a, prefs, p.description, [])?
+    o.push_str("<dl>")
+    if p.tag_list != "" {
+        o.push_str("<dt>Tags</dt><dd>")
+        gostd.html.push_escape(mut o, sc.tag_list_parser(p.tag_list))
+        o.push_str("</dd>")
+    }
+    if p.created_at != "" {
+        o.push_str("<dt>Created</dt><dd>")
+        gostd.html.push_escape(mut o, misc.try_format_rfc3339(p.created_at))
+        o.push_str("</dd>")
+    }
+    o.push_str("<dt>Last modified</dt><dd>")
+    gostd.html.push_escape(mut o, misc.try_format_rfc3339(p.last_modified))
+    o.push_str("</dd><dt>Reposts</dt><dd>")
+    gostd.html.push_escape(mut o, misc.humanize_number(p.reposts))
+    o.push_str("</dd></dl></aside></div>")
 }
 
 pub fn search_playlists(mut o: std.bytes.Bytes, a: app.State, p: sc.Paginated<sc.Playlist>, prefs: cfg.Preferences, content: str) needs { http.Client } fails { gostd.Err } {
@@ -104,10 +104,11 @@ pub fn search_playlists(mut o: std.bytes.Bytes, a: app.State, p: sc.Paginated<sc
             o.push_str("<p>no more results</p>")
         }
     } else {
+        o.push_str("<div class=\"cards\">")
         for playlist in p.collection {
             playlist_item(mut o, a, playlist, true)?
         }
-        o.push_str(" ")
+        o.push_str("</div>")
         if p.next_href != "" && p.collection.len().to_i64() != p.total {
             o.push_str("<a class=\"btn\" href=\"")
             gostd.html.push_escape(mut o, "?type=playlists&pagination=")

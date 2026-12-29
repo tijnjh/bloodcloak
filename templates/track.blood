@@ -197,7 +197,9 @@ pub fn track_item(mut o: std.bytes.Bytes, a: app.State, track: sc.Track, show_us
             gostd.html.push_escape(mut o, track.author.username)
             o.push_str("</span>")
         }
-        o.push_str("</div></a>")
+        o.push_str("</div><span class=\"plays\">")
+        if track.played > 0 { gostd.html.push_escape(mut o, misc.humanize_number(track.played)) }
+        o.push_str("</span><span class=\"time\">${clock(track.duration)}</span></a>")
     }
 }
 
@@ -232,42 +234,24 @@ pub fn download_modal(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferenc
 }
 
 pub fn track(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, tr: Option<sc.Transcoding>, stream: sc.Stream, display_err: str, autoplay: bool, playlist: Option<sc.Playlist>, next_track: Option<sc.Track>, volume: str, mode: str, comments: Option<sc.Paginated<sc.Comment>>, last_comment_time: i64) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<div class=\"track-block\"><div class=\"track-main\"><div class=\"track-title-block\"><div class=\"track-title-left\">")
-    if prefs.waveform && display_err == "" {
-        o.push_str("<button type=\"button\" class=\"play-button paused jsOnly\" aria-label=\"Play\"><span class=\"icon-paused\"><svg viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\" aria-hidden=\"true\"><path fill-rule=\"evenodd\" clip-rule=\"evenodd\" d=\"M20.346 11.58a.5.5 0 0 1 0 .84L7.77 20.506a.5.5 0 0 1-.77-.42V3.914a.5.5 0 0 1 .77-.42l12.576 8.084Z\" fill=\"currentColor\"></path></svg></span><span class=\"icon-playing\"><svg viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\" aria-hidden=\"true\"><path d=\"M10 4.5c0-.276-.252-.5-.563-.5H5.563C5.252 4 5 4.224 5 4.5v15c0 .276.252.5.563.5h3.875c.31 0 .562-.224.562-.5v-15ZM19 4.5c0-.276-.252-.5-.563-.5h-3.875c-.31 0-.562.224-.562.5v15c0 .276.252.5.563.5h3.874c.311 0 .563-.224.563-.5v-15Z\" fill=\"currentColor\"></path></svg></span></button>")
-    }
-    o.push_str("<div class=\"track-title\">")
-    gostd.html.push_escape(mut o, t.title)
-    o.push_str("</div></div>")
+    let has_controls = prefs.waveform && display_err == "" && prefs.player != cfg.NONE_PLAYER && stream.url != ""
+    track_hero(mut o, t, "")
+    o.push_str("<div class=\"actions\">")
+    if has_controls { play_button(mut o) }
     if t.genre != "" {
-        o.push_str("<a href=\"")
-        o.push_str("/tags/")
+        o.push_str("<a href=\"/tags/")
         gostd.html.push_escape(mut o, t.genre)
         o.push_str("\" class=\"tag\">")
         gostd.html.push_escape(mut o, t.genre)
         o.push_str("</a>")
     }
-    o.push_str("</div>")
-    track_player(mut o, a, prefs, t, tr, stream, display_err, autoplay, next_track, playlist, volume, mode)?
-    o.push_str("<div class=\"track-bottom\"><div class=\"track-controls\">")
-    if prefs.waveform && display_err == "" {
-        o.push_str("<div class=\"track-control track-volume-tooltip tooltip jsOnly\"><div class=\"tooltip-content-wrapper\"><div class=\"tooltip-content\"><input type=\"range\" class=\"track-volume\" min=\"0\" max=\"100\" aria-label=\"Volume\"></div></div>")
-        volume_icon(mut o)
-        o.push_str("</div><button type=\"button\" class=\"track-control track-repeat tooltip jsOnly\" aria-label=\"Repeat\"><span class=\"tooltip-content-wrapper\"><span class=\"tooltip-content\">Repeat</span></span>")
-        repeat_icon(mut o)
-        o.push_str("</button>")
-    }
-    o.push_str("</div><div class=\"track-meta\">")
+    o.push_str("<div class=\"track-meta\">")
     track_meta_item(mut o, a, { mut b => play_icon(mut b) }, "plays", t.played)?
     track_meta_item(mut o, a, { mut b => like_icon(mut b) }, "likes", t.likes)?
     track_meta_item(mut o, a, { mut b => repost_icon(mut b) }, "reposts", t.reposted)?
-    o.push_str("</div></div></div>")
-    if t.artwork != "" {
-        o.push_str("<img loading=\"lazy\" fetchpriority=\"low\" src=\"")
-        push_url(mut o, t.artwork)
-        o.push_str("\">")
-    }
-    o.push_str("</div>")
+    o.push_str("</div></div>")
+    track_player(mut o, a, prefs, t, tr, stream, display_err, autoplay, next_track, playlist, volume, mode)?
+    track_buttons(mut o, a, prefs, "", t)?
     if next_track is .Some(nt) {
         o.push_str("<details open id=\"pbinfo\"><summary>Playback info</summary><div class=\"fold\">")
         if playlist is .Some(pl) {
@@ -298,9 +282,8 @@ pub fn track(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc
         }
         o.push_str("</div></div></details>")
     }
-    user_item(mut o, a, t.author)?
-    track_buttons(mut o, a, prefs, "", t)?
-        description(mut o, a, prefs, t.description, [])?
+    o.push_str("<div class=\"columns\"><aside>")
+    description(mut o, a, prefs, t.description, [])?
     o.push_str("<dl>")
     if t.created_at != "" {
         o.push_str("<dt>Created</dt><dd>")
@@ -338,7 +321,7 @@ pub fn track(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc
     }
     o.push_str("<dt>Policy</dt><dd>")
     gostd.html.push_escape(mut o, t.policy)
-    o.push_str("</dd></dl></div></details><h2>Comments</h2>")
+    o.push_str("</dd></dl></div></details></aside><div><h2>Comments</h2>")
     if comments is .Some(cs) {
         o.push_str("<div id=\"comments\">")
         comments_list(mut o, a, prefs, cs, last_comment_time)?
@@ -355,6 +338,11 @@ pub fn track(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc
         o.push_str("<div id=\"comments\"></div><a class=\"btn\" href=\"?pagination=%3Flimit%3D20%26threaded%3D1\" data-id=\"")
         gostd.html.push_escape(mut o, t.id)
         o.push_str("\" onclick=\"event.preventDefault(); comments(this)\">load comments</a>")
+    }
+    o.push_str("</div></div>")
+    if has_controls {
+        let next = if next_track is .Some(nt) { next_link(.Some(t.clone()), nt, playlist, mode, "") } else { "" }
+        player_bar(mut o, t, next)
     }
     o.push_str("<script async src=\"/_/static/comments.js\"></script>")
 }
@@ -420,10 +408,11 @@ pub fn search_tracks(mut o: std.bytes.Bytes, a: app.State, p: sc.Paginated<sc.Tr
     if p.collection.is_empty() && p.total != 0 {
         o.push_str("<p>no more results</p>")
     } else {
+        tracks_open(mut o, 0)
         for track in p.collection {
             track_item(mut o, a, track, true, "")?
         }
-        o.push_str(" ")
+        o.push_str("</div>")
         if p.next_href != "" && p.collection.len().to_i64() != p.total {
             o.push_str("<a class=\"btn\" href=\"")
             gostd.html.push_escape(mut o, "?type=tracks&pagination=")
@@ -434,24 +423,16 @@ pub fn search_tracks(mut o: std.bytes.Bytes, a: app.State, p: sc.Paginated<sc.Tr
 }
 
 pub fn related_tracks(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, p: sc.Paginated<sc.Track>) needs { http.Client } fails { gostd.Err } {
-    if t.artwork != "" {
-        o.push_str("<img src=\"")
-        push_url(mut o, t.artwork)
-        o.push_str("\" class=\"cover\">")
-    }
-    o.push_str("<h1><a href=\"")
-    gostd.html.push_escape(mut o, t.href())
-    o.push_str("\">")
-    gostd.html.push_escape(mut o, t.title)
-    o.push_str("</a></h1>")
+    track_hero(mut o, t, t.href())
     track_buttons(mut o, a, prefs, "related tracks", t)?
-        if p.collection.is_empty() {
+    if p.collection.is_empty() {
         o.push_str("<p>no more results</p>")
     } else {
+        tracks_open(mut o, 0)
         for track in p.collection {
             track_item(mut o, a, track, true, "")?
         }
-        o.push_str(" ")
+        o.push_str("</div>")
         if p.next_href != "" {
             o.push_str("<a class=\"btn\" href=\"")
             o.push_str("?pagination=")
@@ -462,24 +443,16 @@ pub fn related_tracks(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferenc
 }
 
 pub fn track_in_albums(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, p: sc.Paginated<sc.Playlist>) needs { http.Client } fails { gostd.Err } {
-    if t.artwork != "" {
-        o.push_str("<img src=\"")
-        push_url(mut o, t.artwork)
-        o.push_str("\" class=\"cover\">")
-    }
-    o.push_str("<h1><a href=\"")
-    gostd.html.push_escape(mut o, t.href())
-    o.push_str("\">")
-    gostd.html.push_escape(mut o, t.title)
-    o.push_str("</a></h1>")
+    track_hero(mut o, t, t.href())
     track_buttons(mut o, a, prefs, "in albums", t)?
-        if p.collection.is_empty() {
+    if p.collection.is_empty() {
         o.push_str("<p>no more albums</p>")
     } else {
+        o.push_str("<div class=\"cards\">")
         for playlist in p.collection {
             playlist_item(mut o, a, playlist, true)?
         }
-        o.push_str(" ")
+        o.push_str("</div>")
         if p.next_href != "" {
             o.push_str("<a class=\"btn\" href=\"")
             o.push_str("?pagination=")
@@ -490,24 +463,16 @@ pub fn track_in_albums(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferen
 }
 
 pub fn track_in_playlists(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, p: sc.Paginated<sc.Playlist>) needs { http.Client } fails { gostd.Err } {
-    if t.artwork != "" {
-        o.push_str("<img src=\"")
-        push_url(mut o, t.artwork)
-        o.push_str("\" class=\"cover\">")
-    }
-    o.push_str("<h1><a href=\"")
-    gostd.html.push_escape(mut o, t.href())
-    o.push_str("\">")
-    gostd.html.push_escape(mut o, t.title)
-    o.push_str("</a></h1>")
+    track_hero(mut o, t, t.href())
     track_buttons(mut o, a, prefs, "in playlists", t)?
-        if p.collection.is_empty() {
+    if p.collection.is_empty() {
         o.push_str("<p>no more playlists</p>")
     } else {
+        o.push_str("<div class=\"cards\">")
         for playlist in p.collection {
             playlist_item(mut o, a, playlist, true)?
         }
-        o.push_str(" ")
+        o.push_str("</div>")
         if p.next_href != "" {
             o.push_str("<a class=\"btn\" href=\"")
             o.push_str("?pagination=")

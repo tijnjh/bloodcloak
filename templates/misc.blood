@@ -2,7 +2,7 @@ namespace templates
 
 pub fn description(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, text: str, injected: Vec<sc.Link>) needs { http.Client } fails { gostd.Err } {
     if text != "" || !injected.is_empty() {
-        o.push_str("<details><summary>Description</summary><div class=\"fold description\"><p>")
+        o.push_str("<details open><summary>Description</summary><div class=\"fold description\"><p>")
         if text != "" {
             if prefs.parse_descriptions {
                 o.push_str(textparsing.format(a.links, text)?)
@@ -33,7 +33,7 @@ pub fn alert_open(mut o: std.bytes.Bytes, a: app.State, variant: str) needs { ht
 pub fn alert_close(mut o: std.bytes.Bytes) { o.push_str("</p></div>") }
 
 pub fn user_playlist_track_item(mut o: std.bytes.Bytes, a: app.State, pl: sc.UserPlaylistTrack) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<a class=\"listing\" href=\"")
+    o.push_str(if pl.kind == "user" { "<a class=\"listing user\" href=\"" } else { "<a class=\"listing\" href=\"" })
     gostd.html.push_escape(mut o, pl.href())
     o.push_str("\">")
     let img = pl.artwork.clone()
@@ -79,10 +79,11 @@ pub fn search(mut o: std.bytes.Bytes, a: app.State, p: sc.Paginated<sc.UserPlayl
     if p.collection.is_empty() && p.total != 0 {
         o.push_str("<p>no more results</p>")
     } else {
+        o.push_str("<div class=\"rows\">")
         for u in p.collection {
             user_playlist_track_item(mut o, a, u)?
         }
-        o.push_str(" ")
+        o.push_str("</div>")
         if p.next_href != "" && p.collection.len().to_i64() != p.total {
             o.push_str("<a class=\"btn\" href=\"")
             gostd.html.push_escape(mut o, "?type=any&pagination=")

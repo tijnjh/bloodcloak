@@ -18,7 +18,7 @@ cp bloodcloak.example.json bloodcloak.json # then remove the comments and change
 
 - `build.sh` downloads `hls.min.js` if it is absent, writes the static files and the build info as blood source, then builds
 - run `build.sh` again after each change in `static/`
-- the footer shows the commit and the origin of this git repository. `COMMIT` and `REPO` in the environment replace them
+- the main page shows the commit and the origin of this git repository. `COMMIT` and `REPO` in the environment replace them
 - run the tests with `blood test`. run `build.sh` one time before
 
 ## configuration
@@ -43,6 +43,7 @@ to deploy your own copy, change `routes` in `wrangler.jsonc` and `REPO` in the `
 | `lib/{api,cfg,instances,misc,preferences,proxy_images,proxy_streams,restream,sc,textparsing}` | the Go package with the same name |
 | `templates` | the templ files |
 | `static` | the stylesheet, scripts and fonts. `player.js`, `search.js` and `comments.js` are from upstream with small changes |
+| `templates/layout.blood` | the side bar, the page heads, the track lists and the player bar |
 | `templates/brand.blood` | the logo, the ink filters and the sound button |
 | `worker`, `Dockerfile`, `wrangler.jsonc` | the Cloudflare deploy |
 | `lib/app` | the values that are global variables in Go |
@@ -53,6 +54,8 @@ to deploy your own copy, change `routes` in `wrangler.jsonc` and `REPO` in the `
 ## differences from the original
 
 - the main page has a short introduction above the links
+- the layout and the measures are close to those of Spotify: a side bar, 56px track rows with plays and duration, cards for playlists and users, and a player bar that stays at the bottom
+- a playlist has a play button, and the player bar has a button for the next track
 - buttons make a soft click, but not while a track plays. the speaker button at the top right stops it
 - if the build has no repository, error pages tell people to report to the operator, not to the soundcloak authors
 - `SpoofTLS` and `DialDualStack` have no effect: blood sends its own TLS hello, not the one of Firefox

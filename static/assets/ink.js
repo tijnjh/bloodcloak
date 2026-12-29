@@ -28,7 +28,7 @@ uniform vec2 uDrop;      // CSS px, where the hero drop sits
 uniform sampler2D uNoise, uField;
 out vec4 o;
 
-const vec3 BG = vec3(10. / 255.);            // the sheet's ground, #0a0a0a
+const vec3 BG = vec3(19., 18., 17.) / 255.; // the ground of the panel, --secondary
 const vec3 WINE = vec3(28., 7., 11.) / 255.; // ink.js's wine: barely there until the eye adjusts
 const float UNIT = 900.;                     // CSS px per noise unit: ink.js's scale on a desktop screen
 const float PULSE = 2.5;                     // seconds each click pulse takes to roll through the ink clouds
