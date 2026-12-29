@@ -1,0 +1,185 @@
+namespace templates
+
+// html"..." gives an empty page if a template is malformed, so each template is made here once.
+// all of the texts are hostile
+
+const EVIL: str = "<b>\"x\" & 'y'</b>"
+
+fn state() -> app.State fails { regex.Refused } {
+    app.State.new(cfg.Config { default_preferences: cfg.Preferences {}, restream: true, proxy_images: true, proxy_streams: true })?
+}
+
+fn sample_user() -> sc.User {
+    sc.User {
+        id: "7", permalink: "someone", username: EVIL, full_name: EVIL, description: EVIL, verified: true,
+        created_at: "2020-01-02T03:04:05Z", last_modified: "2020-01-02T03:04:05Z", tracks: 9,
+        web_profiles: [sc.Link { url: "javascript:alert(1)", title: EVIL }, sc.Link { url: "https://example.com", title: "site" }],
+    }
+}
+
+fn sample_track() -> sc.Track {
+    sc.Track {
+        id: "5", permalink: "song", title: EVIL, description: EVIL, genre: "a/b c", tag_list: "one two", author: sample_user(),
+        created_at: "2020-01-02T03:04:05Z", duration: 268000, played: 1234, license: EVIL, policy: sc.POLICY_SNIP,
+    }
+}
+
+fn sample_playlist() -> sc.Playlist {
+    sc.Playlist {
+        permalink: "list", title: EVIL, description: EVIL, author: sample_user(), tracks: [sample_track(), sample_track()],
+        missing_tracks: "1,2", track_count: 4,
+    }
+}
+
+fn page_of<T: std.Clone>(item: T) -> sc.Paginated<T> {
+    let items: Vec<T> = [item.clone()]
+    sc.Paginated { collection: items, total: 50 }
+}
+
+// Sample = a page, and a text that must be in it
+struct Sample { page: html.Html, part: str }
+
+fn sample(page: html.Html, part: str) -> Sample { Sample { page: page.clone(), part: part.clone() } }
+
+// good looks if the page is there, has all of its elements closed and has no HTML of the sample texts
+fn good(page: html.Html, part: str) -> bool {
+    let s = page.as_str().clone()
+    let tags = "div a p b span svg form label select button details summary aside section main nav header ul li dl dt dd h1 h2 h3 audio script noscript title head body html"
+    for t in tags.split(" ") {
+        if times(s, "<$t>") + times(s, "<$t ") != times(s, "</$t>") { return false }
+    }
+    s.contains(part) && !s.contains("<b>\"") && !s.contains("\"x\"") && !s.contains("javascript:")
+}
+
+fn times(s: str, part: str) -> u64 { s.replace(part, "$part.").len() - s.len() }
+
+// wrong = the texts of the samples that are not good
+fn wrong(samples: Vec<Sample>) -> str {
+    let r = ""
+    for s in samples { if !good(s.page, s.part) { r.push("${s.part}; ") } }
+    r
+}
+
+fn simple_pages(a: app.State) -> Vec<Sample> {
+    let r: Vec<Sample> = []
+    let prefs = cfg.Preferences { search_suggestions: true }
+    let home = page(Page { title: EVIL, search_query: EVIL, search_type: "users", prefs, content: main_page(a) })
+    for part in ["<!doctype html>", "</html>", "&lt;b&gt;", "<option value=\"users\" selected>", "<ul class=\"index\">"] { r.push(sample(home, part)) }
+    for player in [cfg.AUTO_PLAYER, cfg.HLS_PLAYER, cfg.PROGRESSIVE_PLAYER, cfg.RESTREAM_PLAYER, cfg.NONE_PLAYER] {
+        r.push(sample(preferences(a, cfg.Preferences { player: player.clone(), autoplay_next_track: true }), "name=\"DefaultAutoplayMode\""))
+    }
+    r.push(sample(error_page(a, EVIL, EVIL, true, true, fasthttp.URI {}), "Please report this issue"))
+    r
+}
+
+test "the frame, the preferences and the errors" {
+    let a = state()?
+    let r = simple_pages(a)
+    a.close()
+    assert wrong(r) == ""
+}
+
+test "search, tags and selections" {
+    let tracks = page_of(sample_track())
+    let lists = page_of(sample_playlist())
+    let item = sc.UserPlaylistTrack { kind: "user", permalink: "someone", username: EVIL, full_name: EVIL }
+    assert good(search(page_of(item))?, "class=\"listing user\"")
+    assert good(search_tracks(tracks)?, "4:28")
+    assert good(search_users(page_of(sample_user()))?, "class=\"listing user\"")
+    assert good(search_playlists(lists)?, "class=\"cards\"")
+    assert good(recent_tracks("a%20b", tracks)?, "tagged a b")
+    assert good(popular_tracks("a%20b", tracks)?, "Found 50 tracks")
+    assert good(tagged_playlists("a%20b", lists)?, "class=\"cards\"")
+    assert good(selections(EVIL, page_of(sc.Selection { title: EVIL, items: page_of(item) })), "class=\"cards shelf\"")
+}
+
+fn user_pages(a: app.State) -> Vec<Sample> fails { gostd.Err } {
+    let prefs = cfg.Preferences {}
+    let u = sample_user()
+    let users = page_of(sample_user())
+    let lists = page_of(sample_playlist())
+    let repost = sc.Repost { type_: sc.TRACK_REPOST, track: .Some(sample_track()) }
+    let like = sc.Like { playlist: .Some(sample_playlist()) }
+    [
+        sample(user_head(u), "og:title"),
+        sample(user_tracks(a, prefs, u, page_of(sample_track()))?, "about:invalid"),
+        sample(user_top_tracks(a, prefs, u, [sample_track()])?, "class=\"tracks numbered\""),
+        sample(user_playlists(a, prefs, u, lists)?, "class=\"cards\""),
+        sample(user_albums(a, prefs, u, lists)?, "class=\"cards\""),
+        sample(user_reposts(a, prefs, u, page_of(repost))?, "/someone/song"),
+        sample(user_likes(a, prefs, u, page_of(like))?, "/someone/sets/list"),
+        sample(user_followers(a, prefs, u, users)?, "<h2>Followers</h2>"),
+        sample(user_following(a, prefs, u, users)?, "<h2>Following</h2>"),
+        sample(user_related(a, prefs, u, [u.clone()])?, "class=\"cards\""),
+    ]
+}
+
+test "user pages" {
+    let a = state()?
+    let r = try user_pages(a)
+    a.close()
+    assert wrong(r?) == ""
+}
+
+fn playlist_pages(a: app.State) -> Vec<Sample> fails { gostd.Err } {
+    let l = sample_playlist()
+    let last = l.clone()
+    last.missing_tracks = ""
+    [
+        sample(playlist_head(l), "og:title"),
+        sample(playlist(a, cfg.Preferences {}, l)?, "--before: 0"),
+        // the page after the first one goes on with the numbers
+        sample(playlist(a, cfg.Preferences {}, last)?, "--before: 2"),
+    ]
+}
+
+test "playlist pages" {
+    let a = state()?
+    let r = try playlist_pages(a)
+    a.close()
+    assert wrong(r?) == ""
+}
+
+fn track_pages(a: app.State) -> Vec<Sample> needs { http.Client } fails { gostd.Err } {
+    let t = sample_track()
+    let lists = page_of(sample_playlist())
+    let comment = sc.Comment { body: EVIL, author: sample_user(), timestamp: 1000 }
+    let comments = page_of(comment)
+    comments.collection.push(comment.clone())
+    let p = Playback {
+        stream: sc.Stream { url: "/stream" },
+        playlist: .Some(sample_playlist()),
+        next_track: .Some(sample_track()),
+        volume: EVIL,
+        mode: "normal",
+    }
+
+    let r: Vec<Sample> = []
+    for player in [cfg.AUTO_PLAYER, cfg.HLS_PLAYER, cfg.PROGRESSIVE_PLAYER, cfg.RESTREAM_PLAYER, cfg.NONE_PLAYER] {
+        // there are no requests without the waveform
+        let prefs = cfg.Preferences { player: player.clone(), waveform: false, show_audio: true }
+        let page = track(a, prefs, t, p, .Some(comments.clone()), 0)?
+        r.push(sample(track_head(prefs, t, true), "og:title"))
+        r.push(sample(page, "id=\"pbinfo\""))
+        if player != cfg.NONE_PLAYER { r.push(sample(page, "<audio id=\"track\"")) }
+        r.push(sample(track_embed(a, prefs, t, p), "</html>"))
+    }
+
+    let prefs = cfg.Preferences { waveform: false }
+    r.push(sample(track(a, prefs, t, Playback { err: EVIL }, .None, 0)?, "class=\"alert warning\""))
+    r.push(sample(comments_list(a, prefs, comments, 0)?, "listing listing-reply"))
+    r.push(sample(player_bar(t, "/next"), "track-next"))
+    r.push(sample(download_track(prefs, t, t.get_disabled_formats()), "name=\"genre\""))
+    r.push(sample(related_tracks(a, prefs, t, page_of(t))?, "class=\"tracks\""))
+    r.push(sample(track_in_albums(a, prefs, t, lists)?, "class=\"cards\""))
+    r.push(sample(track_in_playlists(a, prefs, t, lists)?, "class=\"cards\""))
+    r.push(sample(feed_description(a, prefs, t, "https://example.com/a.jpg", "/someone/song")?, "<img"))
+    r
+}
+
+test "track pages" {
+    let a = state()?
+    let r = provide { http.Client.Host } { try track_pages(a) }
+    a.close()
+    assert wrong(r?) == ""
+}

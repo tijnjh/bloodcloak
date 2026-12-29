@@ -4,66 +4,17 @@ namespace bloodcloak
 
 fn boolean(b: bool) -> str { if b { "Enabled" } else { "Disabled" } }
 
-enum Part {
-    // the body is not a page of render
-    Other
-    // the template writes straight to the body
-    Direct
-    Head
-    Content
-    Done
-}
-
-// View is the page that a handler makes. templ renders a page as a stream, so after an error
-// the first full 4096 byte blocks of the page stay in the body
+// View is the page that a handler makes. the visitor gets it after the handler ends without an error
 struct View {
-    part: Part = .Other,
-    prefs: cfg.Preferences = cfg.Preferences {},
-    title: str = "",
-    options: templates.HeaderOptions = templates.HeaderOptions {},
-    head: std.bytes.Bytes = std.bytes.Bytes.new(),
-    content: std.bytes.Bytes = std.bytes.Bytes.new(),
+    shown: bool = false,
+    page: templates.Page = templates.Page {},
 }
 
-// begin: the handler now writes v.head
-fn View.begin(mut v: View, mut c: fiber.Ctx, prefs: cfg.Preferences, title: str) {
-    c.res.content_type = "text/html"
-    v.prefs = prefs.clone()
-    v.title = title.clone()
-    v.part = .Head
-}
-
-// body: the handler now writes v.content
-fn View.body(mut v: View) { v.part = .Content }
-
-fn View.finish(mut v: View, mut c: fiber.Ctx) {
-    if v.part is .Head || v.part is .Content {
-        templates.base(mut c.res.body, v.prefs, v.title, v.content, v.head, v.options)
-        v.part = .Done
-    }
-}
-
-// abort keeps the part of a failed page that templ already wrote
-fn View.abort(mut v: View, mut c: fiber.Ctx) {
-    let mark = "\u{1}cut\u{1}"
-    let o = std.bytes.Bytes.new()
-    match v.part {
-        .Other => return,
-        .Done => return,
-        .Direct => o.push_bytes(c.res.body.view_of()),
-        .Head => {
-            v.head.push_str(mark)
-            templates.base(mut o, v.prefs, v.title, v.content, v.head, v.options)
-        }
-        .Content => {
-            v.content.push_str(mark)
-            templates.base(mut o, v.prefs, v.title, v.content, v.head, v.options)
-        }
-    }
-    let n = fasthttp.index_bytes(o.view_of(), mark, 0) ?? o.len()
-    let keep = o.view_of()[0..n / 4096 * 4096].to_vec()
-    c.res.body.clear()
-    c.res.body.push_bytes(keep)
+fn View.show(mut v: View, prefs: cfg.Preferences, title: str, move content: html.Html) {
+    v.page.prefs = prefs.clone()
+    v.page.title = title.clone()
+    v.page.content = move content
+    v.shown = true
 }
 
 fn error_handler(a: app.State, mut c: fiber.Ctx, err: gostd.Err) needs { http.Client } {
@@ -87,10 +38,11 @@ fn error_handler(a: app.State, mut c: fiber.Ctx, err: gostd.Err) needs { http.Cl
         }
         _ => (),
     }
-    let content = std.bytes.Bytes.new()
-    templates.error_page(mut content, a, title, description, report, retry, c.req.uri) ?? ()
-    c.res.content_type = "text/html"
-    templates.base(mut c.res.body, preferences.get(a, c), title, content, std.bytes.Bytes.new(), templates.HeaderOptions {})
+    c.send_html(templates.page(templates.Page {
+        prefs: preferences.get(a, c),
+        title: title.clone(),
+        content: templates.error_page(a, title, description, report, retry, c.req.uri),
+    }))
 }
 
 // DO NOT COMPRESS
@@ -166,9 +118,7 @@ fn routes(c: cfg.Config) -> fiber.Router {
 fn run_route(a: app.State, key: str, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Clock, std.sys.Net, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { gostd.Err } {
     match key {
         "GET /" | "GET /index.html" => {
-            v.begin(mut c, preferences.get(a, c), "")
-            v.body()
-            templates.main_page(mut v.content, a)?
+            v.show(preferences.get(a, c), "", templates.main_page(a))
         }
         "USE /_/static/" => static_files.serve(a, mut c)?,
         // why? because when you load a page without link rel="icon" the browser will
@@ -182,23 +132,19 @@ fn run_route(a: app.State, key: str, mut c: fiber.Ctx, mut v: View) needs { http
         // those are authentication-only, planning to make something similar later on
         "GET /stream" | "GET /feed" => c.redirect(303, "/"),
         "GET /on/:id" => on(a, mut c)?,
-        "GET /w/player" => embed(a, mut c, mut v)?,
+        "GET /w/player" => embed(a, mut c)?,
         "GET /tags/:tag" => tag_recent(a, mut c, mut v)?,
         "GET /tags/:tag/popular-tracks" => tag_popular(a, mut c, mut v)?,
         "GET /tags/:tag/playlists" => tag_playlists(a, mut c, mut v)?,
         "GET /discover" => {
             let prefs = preferences.get(a, c)
             let p = try { sc.get_mixed_selections(a, prefs)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "mixed selections") }
-            v.begin(mut c, prefs, "Discover")
-            v.body()
-            templates.selection(mut v.content, a, "Discover Playlists", p)?
+            v.show(prefs, "Discover", templates.selections("Discover Playlists", p))
         }
         "GET /charts" => {
             let prefs = preferences.get(a, c)
             let p = try { sc.get_chart_selections(a, prefs)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "chart selections") }
-            v.begin(mut c, prefs, "Charts")
-            v.body()
-            templates.selection(mut v.content, a, "Top Charts", p)?
+            v.show(prefs, "Charts", templates.selections("Top Charts", p))
         }
         "GET /_/proxy/images" => proxy_images.images(a, mut c)?,
         "GET /_/api/hls/*" => proxy_streams.api_hls(a, mut c)?,
@@ -231,7 +177,7 @@ fn run_route(a: app.State, key: str, mut c: fiber.Ctx, mut v: View) needs { http
         "GET /:user/followers" => user_page(a, mut c, mut v, .Followers)?,
         "GET /:user/following" => user_page(a, mut c, mut v, .Following)?,
         "GET /:user/:track" => track(a, mut c, mut v)?,
-        "GET /_/partials/comments/:id" => comments(a, mut c, mut v)?,
+        "GET /_/partials/comments/:id" => comments(a, mut c)?,
         "GET /_/rss/:user" => rss(a, mut c)?,
         "GET /:user" => user_page(a, mut c, mut v, .Tracks)?,
         "GET /:user/sets/:playlist" => playlist(a, mut c, mut v)?,
@@ -264,7 +210,7 @@ fn handle(a: app.State, r: fiber.Router, mut c: fiber.Ctx) needs { http.Client, 
             }
             .NotFound => fail gostd.err("Not Found"),
         }
-        v.finish(mut c)
+        if v.shown { c.send_html(templates.page(v.page)) }
         if !skip_compress(c) { c.compress() }
     } catch {
         gostd.Err { msg, detailed } => {
@@ -273,7 +219,6 @@ fn handle(a: app.State, r: fiber.Router, mut c: fiber.Ctx) needs { http.Client, 
                 c.res.close = true
                 return
             }
-            v.abort(mut c)
             error_handler(a, mut c, gostd.Err { msg, detailed })
         }
     }
@@ -295,32 +240,25 @@ fn search(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.
             q = std.text.from_utf8_lossy(fasthttp.append_unquoted_arg(std.bytes.of_str(gostd.after(args, i + 3)?)))
         }
     }
-    v.options = templates.HeaderOptions { search_query: q.clone(), search_type: t.clone() }
+    v.page.search_query = q.clone()
+    v.page.search_type = t.clone()
 
     match t {
         "any" => {
             let p = try { sc.search(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "any for $q") }
-            v.begin(mut c, prefs, q)
-            v.body()
-            templates.search(mut v.content, a, p, prefs, q)?
+            v.show(prefs, q, templates.search(p)?)
         }
         "tracks" => {
             let p = try { sc.search_tracks(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "tracks for $q") }
-            v.begin(mut c, prefs, "tracks: $q")
-            v.body()
-            templates.search_tracks(mut v.content, a, p, prefs, q)?
+            v.show(prefs, "tracks: $q", templates.search_tracks(p)?)
         }
         "users" => {
             let p = try { sc.search_users(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "users for $q") }
-            v.begin(mut c, prefs, "users: $q")
-            v.body()
-            templates.search_users(mut v.content, a, p, prefs, q)?
+            v.show(prefs, "users: $q", templates.search_users(p)?)
         }
         "playlists" => {
             let p = try { sc.search_playlists(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "playlists for $q") }
-            v.begin(mut c, prefs, "playlists: $q")
-            v.body()
-            templates.search_playlists(mut v.content, a, p, prefs, q)?
+            v.show(prefs, "playlists: $q", templates.search_playlists(p)?)
         }
         _ => c.send_status(404),
     }
@@ -339,7 +277,7 @@ fn on(a: app.State, mut c: fiber.Ctx) needs { http.Client } fails { gostd.Err } 
     c.redirect(303, u.path)
 }
 
-fn embed(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { gostd.Err } {
+fn embed(a: app.State, mut c: fiber.Ctx) needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { gostd.Err } {
     let u = c.peek("url")
     if u == "" { fail gostd.err("Not Found") }
 
@@ -364,10 +302,7 @@ fn embed(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.s
         if !a.cfg.proxy_streams { stream.url.push("?redirect=true") }
     }
 
-    c.res.content_type = "text/html"
-    v.part = .Direct
-    templates.track_embed(mut c.res.body, a, prefs, t, tr, stream, display_err)?
-    v.part = .Done
+    c.send_html(templates.track_embed(a, prefs, t, templates.Playback { stream, transcoding: tr, err: display_err }))
 }
 
 fn tag_recent(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Stdio } fails { gostd.Err } {
@@ -375,9 +310,7 @@ fn tag_recent(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, 
     let tag = c.param("tag")
     let args = c.query("pagination", "limit=20")
     let p = try { sc.recent_tracks(a, prefs, tag, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$tag tagged recent-tracks") }
-    v.begin(mut c, prefs, "Recent tracks tagged $tag")
-    v.body()
-    templates.recent_tracks(mut v.content, a, tag, p)?
+    v.show(prefs, "Recent tracks tagged $tag", templates.recent_tracks(tag, p)?)
 }
 
 fn tag_popular(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Stdio } fails { gostd.Err } {
@@ -385,9 +318,7 @@ fn tag_popular(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client,
     let tag = c.param("tag")
     let args = c.query("pagination", "q=*&filter.genre_or_tag=$tag&sort=popular")
     let p = try { sc.search_tracks(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$tag tagged popular-tracks") }
-    v.begin(mut c, prefs, "Popular tracks tagged $tag")
-    v.body()
-    templates.popular_tracks(mut v.content, a, tag, p)?
+    v.show(prefs, "Popular tracks tagged $tag", templates.popular_tracks(tag, p)?)
 }
 
 fn tag_playlists(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Stdio } fails { gostd.Err } {
@@ -396,9 +327,7 @@ fn tag_playlists(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Clien
     // Using a different method, since /playlists/discovery endpoint seems to be broken :P
     let args = c.query("pagination", "q=*&filter.genre_or_tag=$tag")
     let p = try { sc.search_playlists(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$tag tagged playlists") }
-    v.begin(mut c, prefs, "Playlists tagged $tag")
-    v.body()
-    templates.tagged_playlists(mut v.content, a, tag, p)?
+    v.show(prefs, "Playlists tagged $tag", templates.tagged_playlists(tag, p)?)
 }
 
 fn info(a: app.State, mut c: fiber.Ctx) {
@@ -424,9 +353,7 @@ fn download(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, st
     let disabled_formats = t.get_disabled_formats()
     if disabled_formats.get(p.download_audio) { p.download_audio = cfg.AUDIO_AAC }
 
-    v.begin(mut c, p, "Download ${t.title} by ${t.author.username}")
-    v.body()
-    templates.download_track(mut v.content, a, p, t, disabled_formats)?
+    v.show(p, "Download ${t.title} by ${t.author.username}", templates.download_track(p, t, disabled_formats))
 }
 
 fn search_suggestions(a: app.State, mut c: fiber.Ctx) needs { http.Client } fails { gostd.Err } {
@@ -489,6 +416,7 @@ fn user_page(a: app.State, mut c: fiber.Ctx, mut v: View, tab: UserTab) needs { 
     }
     let u = try { sc.get_user(a, name)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name$what") }
     u.postfix(a, prefs)
+    v.page.head = templates.user_head(u)
 
     let args = ""
     match tab {
@@ -499,56 +427,41 @@ fn user_page(a: app.State, mut c: fiber.Ctx, mut v: View, tab: UserTab) needs { 
     match tab {
         .Tracks => {
             let p = try { u.get_tracks(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name tracks") }
-            v.user(mut c, a, prefs, u)?
-            templates.user(mut v.content, a, prefs, u, p)?
+            v.show(prefs, u.username, templates.user_tracks(a, prefs, u, p)?)
         }
         .Sets => {
             let p = try { u.get_playlists(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name playlists") }
-            v.user(mut c, a, prefs, u)?
-            templates.user_playlists(mut v.content, a, prefs, u, p)?
+            v.show(prefs, u.username, templates.user_playlists(a, prefs, u, p)?)
         }
         .Albums => {
             let p = try { u.get_albums(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name albums") }
-            v.user(mut c, a, prefs, u)?
-            templates.user_albums(mut v.content, a, prefs, u, p)?
+            v.show(prefs, u.username, templates.user_albums(a, prefs, u, p)?)
         }
         .Reposts => {
             let p = try { u.get_reposts(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name reposts") }
-            v.user(mut c, a, prefs, u)?
-            templates.user_reposts(mut v.content, a, prefs, u, p)?
+            v.show(prefs, u.username, templates.user_reposts(a, prefs, u, p)?)
         }
         .Likes => {
             let p = try { u.get_likes(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name likes") }
-            v.user(mut c, a, prefs, u)?
-            templates.user_likes(mut v.content, a, prefs, u, p)?
+            v.show(prefs, u.username, templates.user_likes(a, prefs, u, p)?)
         }
         .PopularTracks => {
             let p = try { u.get_top_tracks(a, prefs)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name popular tracks") }
-            v.user(mut c, a, prefs, u)?
-            templates.user_top_tracks(mut v.content, a, prefs, u, p)?
+            v.show(prefs, u.username, templates.user_top_tracks(a, prefs, u, p)?)
         }
         .Followers => {
             let p = try { u.get_followers(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name followers") }
-            v.user(mut c, a, prefs, u)?
-            templates.user_followers(mut v.content, a, prefs, u, p)?
+            v.show(prefs, u.username, templates.user_followers(a, prefs, u, p)?)
         }
         .Following => {
             let p = try { u.get_following(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name following") }
-            v.user(mut c, a, prefs, u)?
-            templates.user_following(mut v.content, a, prefs, u, p)?
+            v.show(prefs, u.username, templates.user_following(a, prefs, u, p)?)
         }
         .Related => {
             let p = try { u.get_related(a, prefs)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name related users") }
-            v.user(mut c, a, prefs, u)?
-            templates.user_related(mut v.content, a, prefs, u, p)?
+            v.show(prefs, u.username, templates.user_related(a, prefs, u, p)?)
         }
     }
-}
-
-fn View.user(mut v: View, mut c: fiber.Ctx, a: app.State, prefs: cfg.Preferences, u: sc.User) needs { http.Client } fails { gostd.Err } {
-    v.begin(mut c, prefs, u.username)
-    templates.user_header(mut v.head, a, u)?
-    v.body()
 }
 
 enum TrackTab { Recommended, Sets, Albums }
@@ -567,24 +480,18 @@ fn track_page(a: app.State, mut c: fiber.Ctx, mut v: View, tab: TrackTab) needs 
     match tab {
         .Recommended => {
             let p = try { t.get_related(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name related tracks") }
-            v.begin(mut c, prefs, title)
-            templates.track_header(mut v.head, a, prefs, t, false)?
-            v.body()
-            templates.related_tracks(mut v.content, a, prefs, t, p)?
+            v.page.head = templates.track_head(prefs, t, false)
+            v.show(prefs, title, templates.related_tracks(a, prefs, t, p)?)
         }
         .Sets => {
             let p = try { t.get_playlists(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name sets") }
-            v.begin(mut c, prefs, title)
-            templates.track_header(mut v.head, a, prefs, t, false)?
-            v.body()
-            templates.track_in_playlists(mut v.content, a, prefs, t, p)?
+            v.page.head = templates.track_head(prefs, t, false)
+            v.show(prefs, title, templates.track_in_playlists(a, prefs, t, p)?)
         }
         .Albums => {
             let p = try { t.get_albums(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name albums") }
-            v.begin(mut c, prefs, title)
-            templates.track_header(mut v.head, a, prefs, t, false)?
-            v.body()
-            templates.track_in_albums(mut v.content, a, prefs, t, p)?
+            v.page.head = templates.track_head(prefs, t, false)
+            v.show(prefs, title, templates.track_in_albums(a, prefs, t, p)?)
         }
     }
 }
@@ -733,14 +640,21 @@ fn track(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.s
     let autoplay = c.peek("autoplay") == "true"
     let volume = c.peek("volume")
     let last_ts = c.req.uri.query_args.get_uint_or_zero("last_ts")
-    v.begin(mut c, prefs, "${t.title} by ${t.author.username}")
-    templates.track_header(mut v.head, a, prefs, t, true)?
-    v.body()
-    // its so much arguments i should do something about it maybe lol
-    templates.track(mut v.content, a, prefs, t, s.tr, s.stream, display_err, autoplay, playlist, next_track, volume, mode, comms, last_ts)?
+    v.page.head = templates.track_head(prefs, t, true)
+    let playback = templates.Playback {
+        stream: s.stream.clone(),
+        transcoding: s.tr.clone(),
+        err: display_err.clone(),
+        autoplay,
+        playlist: playlist.clone(),
+        next_track: next_track.clone(),
+        volume: volume.clone(),
+        mode: mode.clone(),
+    }
+    v.show(prefs, "${t.title} by ${t.author.username}", templates.track(a, prefs, t, playback, comms, last_ts)?)
 }
 
-fn comments(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client } fails { gostd.Err } {
+fn comments(a: app.State, mut c: fiber.Ctx) needs { http.Client } fails { gostd.Err } {
     let id = c.param("id")
     let pagination = c.peek("pagination")
     if pagination == "" { fail gostd.err("Bad Request") }
@@ -760,10 +674,7 @@ fn comments(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client } f
     }
 
     let last_ts = c.req.uri.query_args.get_uint_or_zero("last_ts")
-    c.res.content_type = "text/html"
-    v.part = .Direct
-    templates.comments_list(mut c.res.body, a, prefs, comm, last_ts)?
-    v.part = .Done
+    c.send_html(templates.comments_list(a, prefs, comm, last_ts)?)
 }
 
 fn rss(a: app.State, mut c: fiber.Ctx) needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { gostd.Err } {
@@ -798,10 +709,8 @@ fn playlist(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, st
         p.missing_tracks = std.text.join(next, ",")
     }
 
-    v.begin(mut c, prefs, "${p.title} by ${p.author.username}")
-    templates.playlist_header(mut v.head, a, p)?
-    v.body()
-    templates.playlist(mut v.content, a, prefs, p)?
+    v.page.head = templates.playlist_head(p)
+    v.show(prefs, "${p.title} by ${p.author.username}", templates.playlist(a, prefs, p)?)
 }
 
 fn get_client_id(a: app.State) needs { http.Client, std.sys.Stdio } {

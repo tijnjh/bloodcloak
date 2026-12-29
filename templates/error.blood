@@ -1,69 +1,44 @@
 namespace templates
 
-pub fn error_page(mut o: std.bytes.Bytes, a: app.State, title: str, description: str, report: bool, retry: bool, uri_in: fasthttp.URI) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<div class=\"error\"><h1>")
-    gostd.html.push_escape(mut o, title)
-    o.push_str("</h1><p>")
-    gostd.html.push_escape(mut o, description)
-    o.push_str("</p>")
-    if report {
-        if a.cfg.repo != "unknown" {
-            o.push_str("<div>Please report this issue on <a class=\"link\" href=\"")
-            gostd.html.push_escape(mut o, a.cfg.repo)
-            o.push_str("\">the project page</a></div>")
-        } else {
-            o.push_str("<div>Please report this issue to the operator of this instance</div>")
-        }
+pub fn error_page(a: app.State, title: str, description: str, report: bool, retry: bool, uri: fasthttp.URI) -> html.Html {
+    let contact = if a.cfg.repo != "unknown" {
+        html"<div>Please report this issue on <a class=\"link\" href=\"${a.cfg.repo}\">the project page</a></div>"
+    } else {
+        html"<div>Please report this issue to the operator of this instance</div>"
     }
-    if retry {
-        let instances = instances.list(a)
-        let uri = uri_in.clone()
-        let host = uri.host.clone()
-        if a.cfg.recommended_instances.is_empty() && instances.is_empty() {
-            o.push_str("<a class=\"link\" href=\"https://maid.zone/soundcloak/instances.html\">You can try one of these instances.</a>")
-        } else {
-            if !a.cfg.recommended_instances.is_empty() {
-                o.push_str("<div>You can try one of these recommended instances:</div>")
-                uri.scheme = "https"
-                o.push_str("<ul>")
-                for instance in a.cfg.recommended_instances {
-                    if instance == host {
-                        continue
-                    }
-                    o.push_str(" ")
-                    uri.host = instance.clone()
-                    o.push_str("<li><a class=\"link\" href=\"")
-                    push_url(mut o, uri.full_uri())
-                    o.push_str("\">")
-                    gostd.html.push_escape(mut o, instance)
-                    o.push_str("</a></li>")
-                }
-                o.push_str("</ul>")
-            }
-            o.push_str(" ")
-            if !instances.is_empty() {
-                o.push_str("<div>")
-                if !a.cfg.recommended_instances.is_empty() {
-                    o.push_str("You can also try other instances from the list:")
-                } else {
-                    o.push_str("You can try one of these instances:")
-                }
-                o.push_str("</div><ul>")
-                for instance in instances {
-                    if instance.url_host == host {
-                        continue
-                    }
-                    o.push_str(" ")
-                    uri.host = instance.url_host.clone()
-                    o.push_str("<li><a class=\"link\" href=\"")
-                    push_url(mut o, uri.full_uri())
-                    o.push_str("\">")
-                    gostd.html.push_escape(mut o, instance.url_host)
-                    o.push_str("</a></li>")
-                }
-                o.push_str("</ul>")
-            }
-        }
+
+    html"""
+        <div class="error">
+            <h1>$title</h1>
+            <p>$description</p>
+            ${html.when(report) { contact.clone() }}
+            ${html.when(retry) { other_instances(a, uri) }}
+        </div>
+        """
+}
+
+fn other_instances(a: app.State, uri: fasthttp.URI) -> html.Html {
+    let recommended = a.cfg.recommended_instances.clone()
+    let listed = instances.list(a)
+    if recommended.is_empty() && listed.is_empty() {
+        return html"<a class=\"link\" href=\"https://maid.zone/soundcloak/instances.html\">You can try one of these instances.</a>"
     }
-    o.push_str("</div>")
+
+    let first = html.when(!recommended.is_empty()) {
+        html"<div>You can try one of these recommended instances:</div><ul>${html.each(recommended) { host => instance_item(uri, host) }}</ul>"
+    }
+    let intro = if recommended.is_empty() { "You can try one of these instances:" } else { "You can also try other instances from the list:" }
+    let second = html.when(!listed.is_empty()) {
+        html"<div>$intro</div><ul>${html.each(listed) { i => instance_item(uri, i.url_host) }}</ul>"
+    }
+    html"$first$second"
+}
+
+// instance_item = the same page on a different instance
+fn instance_item(uri: fasthttp.URI, host: str) -> html.Html {
+    if host == uri.host { return html.Html.empty() }
+    let target = uri.clone()
+    target.host = host.clone()
+    target.scheme = "https"
+    html"<li><a class=\"link\" href=\"${target.full_uri()}\">$host</a></li>"
 }

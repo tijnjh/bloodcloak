@@ -68,10 +68,11 @@ fn set_prefs(mut c: fiber.Ctx, p: cfg.Preferences) needs { std.sys.Clock } {
 
 pub fn page(a: app.State, mut c: fiber.Ctx) needs { http.Client } fails { gostd.Err } {
     let p = get(a, c)
-    let content = std.bytes.Bytes.new()
-    templates.preferences(mut content, a, p)?
-    c.res.content_type = "text/html"
-    templates.base(mut c.res.body, p, "preferences", content, std.bytes.Bytes.new(), templates.HeaderOptions {})
+    c.send_html(templates.page(templates.Page {
+        prefs: p.clone(),
+        title: "preferences",
+        content: templates.preferences(a, p),
+    }))
 }
 
 // value gives the last value of a name. the names are case-insensitive

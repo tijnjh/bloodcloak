@@ -1,483 +1,189 @@
 namespace templates
 
-pub fn track_buttons(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, current: str, track: sc.Track) needs { http.Client } fails { gostd.Err } {
-    if a.cfg.restream {
-        modal_open(mut o, a, "download")?
-        download_modal(mut o, a, prefs, track)?
-        modal_close(mut o)
+pub fn track_head(prefs: cfg.Preferences, t: sc.Track, need_player: bool) -> html.Html {
+    let tags = social_tags("${t.author.username} ~ bloodcloak", t.title, t.format_description(), t.artwork)
+    let hls = html.when(need_player && (prefs.player == cfg.HLS_PLAYER || prefs.player == cfg.AUTO_PLAYER)) {
+        html"<script src=\"/_/static/external/hls.min.js\"></script>"
     }
-    o.push_str("<div class=\"btns\">")
-    let buttons = [
-        btn("related tracks", "/recommended", false, false),
-        btn("in albums", "/albums", false, false),
-        btn("in playlists", "/sets", false, false),
-        btn("track station", "/discover/sets/${track.station}", true, false),
-        btn("view on soundcloud", "https://soundcloud.com${track.href()}", true, true),
-    ]
-    for b in buttons {
-        o.push_str("<a")
-        if b.text == current {
-            o.push_str(" class=\"btn active\"")
-        } else {
-            o.push_str(" class=\"btn\"")
-            if b.override_ {
-                o.push_str(" href=\"")
-                gostd.html.push_escape(mut o, b.href)
-                o.push_str("\"")
-            } else {
-                o.push_str(" href=\"")
-                gostd.html.push_escape(mut o, track.href())
-                gostd.html.push_escape(mut o, b.href)
-                o.push_str("\"")
-            }
-            if b.external {
-                o.push_str(" referrerpolicy=\"no-referrer\" rel=\"external nofollow noopener noreferrer\" target=\"_blank\"")
-            }
-        }
-        o.push_str(">")
-        gostd.html.push_escape(mut o, b.text)
-        o.push_str("</a> ")
-    }
-    if a.cfg.restream {
-        o.push_str("<label class=\"btn\" for=\"modal-download-open\">download</label>")
-    }
-    o.push_str("</div>")
+    html"$tags$hls"
 }
 
-pub fn track_header(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, need_player: bool) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<meta name=\"og:site_name\" content=\"")
-    gostd.html.push_escape(mut o, t.author.username)
-    o.push_str(" ~ bloodcloak")
-    o.push_str("\"><meta name=\"og:title\" content=\"")
-    gostd.html.push_escape(mut o, t.title)
-    o.push_str("\"><meta name=\"og:description\" content=\"")
-    gostd.html.push_escape(mut o, t.format_description())
-    o.push_str("\"><meta name=\"og:image\" content=\"")
-    gostd.html.push_escape(mut o, t.artwork)
-    o.push_str("\"><link rel=\"icon\" type=\"image/x-icon\" href=\"")
-    push_url(mut o, t.artwork)
-    o.push_str("\">")
-    if need_player && (prefs.player == cfg.HLS_PLAYER || prefs.player == cfg.AUTO_PLAYER) {
-        o.push_str("<script src=\"/_/static/external/hls.min.js\"></script>")
-    }
+// track_hero: href = the track page, for the pages below it
+fn track_hero(t: sc.Track, href: str = "") -> html.Html {
+    hero("Track", t.title, href, t.artwork, html"""
+        ${byline_author(t.author)}
+        ${byline_text(year(t.created_at))}
+        ${byline_text(clock(t.duration))}
+        """)
 }
 
-fn next_link(c: Option<sc.Track>, t: sc.Track, p: Option<sc.Playlist>, mode: str, volume: str) -> str {
-    let r = t.href()
+fn track_tabs(a: app.State, prefs: cfg.Preferences, t: sc.Track, current: str = "") -> html.Html {
+    let home = t.href()
+    let dialog = html.when(a.cfg.restream) { download_modal(prefs, t) }
+    let download = html.when(a.cfg.restream) { html"<label class=\"btn\" for=\"modal-download-open\">download</label>" }
 
-    if p is .Some(l) {
-        r.push("?playlist=${gostd.sub(l.href(), 1, l.href().len())}")
-        if mode != "" { r.push("&mode=$mode") }
-        r.push("&")
-    } else {
-        r.push("?")
-        if c is .Some(v) { r.push("prev=${v.id}&") }
-    }
-
-    r.push("autoplay=true")
-
-    if volume != "" { r.push("&volume=$volume") }
-
-    r
+    html"""
+        $dialog
+        <div class="btns">
+            ${tab("related tracks", "$home/recommended", current)}
+            ${tab("in albums", "$home/albums", current)}
+            ${tab("in playlists", "$home/sets", current)}
+            ${tab("track station", "/discover/sets/${t.station}", current)}
+            ${soundcloud_tab(home)}
+            $download
+        </div>
+        """
 }
 
-pub fn track_player(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, track: sc.Track, transcoding: Option<sc.Transcoding>, stream: sc.Stream, display_err: str, autoplay: bool, next_track: Option<sc.Track>, playlist: Option<sc.Playlist>, volume: str, mode: str) needs { http.Client } fails { gostd.Err } {
-    if prefs.player == cfg.NONE_PLAYER {
-        return
-    }
-    if display_err == "" {
-        if stream.url != "" {
-            o.push_str("<div id=\"track-wrapper\"><audio id=\"track\" src=\"")
-            push_url(mut o, stream.url)
-            o.push_str("\" controls")
-            if autoplay {
-                o.push_str(" autoplay")
-            }
-            if next_track is .Some(nt) {
-                o.push_str(" next=\"")
-                gostd.html.push_escape(mut o, next_link(.Some(track.clone()), nt, playlist, mode, ""))
-                o.push_str("\" volume=\"")
-                gostd.html.push_escape(mut o, volume)
-                o.push_str("\"")
-            }
-            if prefs.fully_preload_track {
-                o.push_str(" preload=\"yes\"")
-            }
-            if stream.license != "" {
-                o.push_str(" license=\"")
-                gostd.html.push_escape(mut o, stream.license)
-                o.push_str("\"")
-            }
-            o.push_str(" player=\"")
-            gostd.html.push_escape(mut o, prefs.player)
-            o.push_str("\"")
-            if prefs.keep_player_focus {
-                o.push_str(" keepfocus")
-            }
-            if prefs.waveform {
-                o.push_str(" waveform")
-            }
-            o.push_str("></audio>")
-            if prefs.waveform {
-                o.push_str("<div class=\"waveform-wrapper jsOnly\">")
-                track.render_waveform(a, mut o)
-                o.push_str("<div class=\"waveform-overlay\"><div class=\"waveform-time waveform-start\" data-time=\"0\"></div><div class=\"waveform-time waveform-end\" data-time=\"")
-                o.push_str("${track.duration / 1000}")
-                o.push_str("\"></div></div></div>")
-            }
-            o.push_str("</div>")
-        }
-        o.push_str(" <script async src=\"/_/static/player.js\"></script> ")
-        if prefs.player == "hls" {
-            o.push_str("<noscript>JavaScript is disabled! Audio playback may not work without it enabled. <a class=\"link\" href=\"/_/preferences\">You can enable  ")
-            if a.cfg.restream {
-                o.push_str("Restream or Progressive ")
-            } else {
-                o.push_str("Progressive ")
-            }
-            o.push_str("player in the preferences. It works without JavaScript.</a></noscript>")
-        }
-        o.push_str(" ")
-        if track.policy == sc.POLICY_SNIP {
-            alert_open(mut o, a, "warning")?
-            o.push_str("Only a 30-second snippet is available.")
-            alert_close(mut o)
-        }
-        o.push_str(" ")
-        if track.media.has_drm() {
-            alert_open(mut o, a, "warning")?
-            o.push_str("Soundcloud is enforcing DRM on this track, so it may not be able to play. ")
-            if prefs.player == cfg.HLS_PLAYER || prefs.player == cfg.AUTO_PLAYER {
-                if !prefs.drm {
-                    o.push_str("<a href=\"/_/preferences\">You can enable DRM in preferences</a> and in your browser settings")
-                }
-            } else if prefs.player == cfg.RESTREAM_PLAYER || prefs.player == cfg.PROGRESSIVE_PLAYER {
-                o.push_str("<a href=\"/_/preferences\">You can enable Auto player and DRM in preferences</a>. You must also enable it in your browser settings")
-            }
-            alert_close(mut o)
-        }
-        o.push_str(" ")
-        if prefs.show_audio {
-            o.push_str("<p class=\"audio-info\">Audio: ")
-            gostd.html.push_escape(mut o, match transcoding {
-                .Some(v) => v.soundcloak_preset.clone(),
-                .None => fail gostd.nil_deref(),
-            })
-            o.push_str("</p>")
-        }
-    } else {
-        o.push_str(" ")
-        alert_open(mut o, a, "warning")?
-        gostd.html.push_escape(mut o, display_err)
-        alert_close(mut o)
-    }
+fn track_count(icon: html.Html, what: str, number: i64) -> html.Html {
+    html"""
+        <div class="track-meta-item tooltip">
+            <div class="tooltip-content-wrapper"><div class="tooltip-content">$number $what</div></div>
+            <div class="track-meta-icon">$icon</div>
+            <div class="track-meta-number">${misc.humanize_number(number)}</div>
+        </div>
+        """
 }
 
-pub fn track_item(mut o: std.bytes.Bytes, a: app.State, track: sc.Track, show_username: bool, override_in: str) needs { http.Client } fails { gostd.Err } {
-    if track.title != "" {
-        let override_href = override_in.clone()
-        if override_href == "" {
-            override_href = track.href()
-        }
-        o.push_str("<a class=\"listing\" href=\"")
-        gostd.html.push_escape(mut o, override_href)
-        o.push_str("\"><img loading=\"lazy\" fetchpriority=\"low\"")
-        if track.artwork != "" {
-            o.push_str(" src=\"")
-            push_url(mut o, track.artwork)
-            o.push_str("\"")
-        } else {
-            o.push_str(" src=\"/_/static/placeholder.jpg\"")
-        }
-        o.push_str("><div class=\"meta\"><h3>")
-        gostd.html.push_escape(mut o, track.title)
-        o.push_str("</h3>")
-        if show_username {
-            o.push_str("<span>")
-            gostd.html.push_escape(mut o, track.author.username)
-            o.push_str("</span>")
-        }
-        o.push_str("</div><span class=\"plays\">")
-        if track.played > 0 { gostd.html.push_escape(mut o, misc.humanize_number(track.played)) }
-        o.push_str("</span><span class=\"time\">${clock(track.duration)}</span></a>")
-    }
+fn track_about(a: app.State, prefs: cfg.Preferences, t: sc.Track) -> html.Html fails { gostd.Err } {
+    html"""
+        ${description(a, prefs, t.description)?}
+        <dl>
+            ${date_detail("Created", t.created_at)}
+            ${date_detail("Last modified", t.last_modified)}
+            ${detail("Tags", if t.tag_list != "" { sc.tag_list_parser(t.tag_list) } else { "" })}
+        </dl>
+        <details>
+            <summary>Advanced info</summary>
+            <div class="fold">
+                <dl>
+                    ${detail("License", t.license)}
+                    ${detail("ISRC", t.isrc)}
+                    ${detail("ISWC", t.iswc)}
+                    ${detail("UPC/EAN", t.upc_or_ean)}
+                    ${detail("Policy", t.policy)}
+                </dl>
+            </div>
+        </details>
+        """
 }
 
-pub fn track_meta_item(mut o: std.bytes.Bytes, a: app.State, icon: (mut std.bytes.Bytes) -> (), alt: str, number: i64) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<div class=\"track-meta-item tooltip\"><div class=\"tooltip-content-wrapper\"><div class=\"tooltip-content\">")
-    o.push_str("${number}")
-    o.push_str(" ")
-    gostd.html.push_escape(mut o, alt)
-    o.push_str("</div></div><div class=\"track-meta-icon\">")
-    icon(mut o)
-    o.push_str("</div><div class=\"track-meta-number\">")
-    gostd.html.push_escape(mut o, misc.humanize_number(number))
-    o.push_str("</div></div>")
-}
-
-pub fn download_modal(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<h1><a href=\"")
-    gostd.html.push_escape(mut o, t.href())
-    o.push_str("\" id=\"title\">")
-    gostd.html.push_escape(mut o, t.title)
-    o.push_str("</a></h1><form action=\"")
-    push_url(mut o, "/_/download${t.href()}")
-    o.push_str("\" method=\"post\" autocomplete=\"off\" class=\"form\">")
-    sel_audio2(mut o, a, "audio", prefs.restream_audio, t.get_disabled_formats())?
-    o.push_str("<details><summary>File metadata</summary><div class=\"fold\"><label class=\"row\">Title")
-    text_input(mut o, a, "title", t.title)?
-    o.push_str("</label><label class=\"row\">Author")
-    text_input(mut o, a, "author", t.author.username)?
-    o.push_str("</label><label class=\"row\">Genre")
-    text_input(mut o, a, "genre", t.genre)?
-    o.push_str("</label></div></details><button type=\"submit\" class=\"btn\">Download</button></form>")
-}
-
-pub fn track(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, tr: Option<sc.Transcoding>, stream: sc.Stream, display_err: str, autoplay: bool, playlist: Option<sc.Playlist>, next_track: Option<sc.Track>, volume: str, mode: str, comments: Option<sc.Paginated<sc.Comment>>, last_comment_time: i64) needs { http.Client } fails { gostd.Err } {
-    let has_controls = prefs.waveform && display_err == "" && prefs.player != cfg.NONE_PLAYER && stream.url != ""
-    track_hero(mut o, t, "")
-    o.push_str("<div class=\"actions\">")
-    if has_controls { play_button(mut o) }
-    if t.genre != "" {
-        o.push_str("<a href=\"/tags/")
-        gostd.html.push_escape(mut o, t.genre)
-        o.push_str("\" class=\"tag\">")
-        gostd.html.push_escape(mut o, t.genre)
-        o.push_str("</a>")
-    }
-    o.push_str("<div class=\"track-meta\">")
-    track_meta_item(mut o, a, { mut b => play_icon(mut b) }, "plays", t.played)?
-    track_meta_item(mut o, a, { mut b => like_icon(mut b) }, "likes", t.likes)?
-    track_meta_item(mut o, a, { mut b => repost_icon(mut b) }, "reposts", t.reposted)?
-    o.push_str("</div></div>")
-    track_player(mut o, a, prefs, t, tr, stream, display_err, autoplay, next_track, playlist, volume, mode)?
-    track_buttons(mut o, a, prefs, "", t)?
-    if next_track is .Some(nt) {
-        o.push_str("<details open id=\"pbinfo\"><summary>Playback info</summary><div class=\"fold\">")
-        if playlist is .Some(pl) {
-            o.push_str("<h2>In playlist:</h2>")
-            playlist_item(mut o, a, pl, true)?
-        }
-        o.push_str("<h2>Next track:</h2>")
-        track_item(mut o, a, nt, true, next_link(.Some(t.clone()), nt, playlist, mode, volume))?
-        o.push_str("<div class=\"actions\">")
-        if playlist is .Some(pl) {
-            o.push_str("<a href=\"")
-            gostd.html.push_escape(mut o, t.href())
-            o.push_str("\" class=\"btn\" onclick=\"event.preventDefault(); stoppb()\">Stop playlist playback</a> ")
-            if mode != cfg.AUTOPLAY_RANDOM {
-                o.push_str("<a href=\"")
-                gostd.html.push_escape(mut o, next_link(.None, t, playlist, cfg.AUTOPLAY_RANDOM, volume))
-                o.push_str("\" class=\"btn\">Switch to random mode</a>")
-            } else {
-                o.push_str("<a href=\"")
-                gostd.html.push_escape(mut o, next_link(.None, t, playlist, cfg.AUTOPLAY_NORMAL, volume))
-                o.push_str("\" class=\"btn\">Switch to normal mode</a>")
-            }
-        } else {
-            o.push_str("<a href=\"")
-            gostd.html.push_escape(mut o, t.href())
-            o.push_str("?playRelated=false")
-            o.push_str("\" class=\"btn\" onclick=\"event.preventDefault(); stoppb()\">Stop playback</a>")
-        }
-        o.push_str("</div></div></details>")
-    }
-    o.push_str("<div class=\"columns\"><aside>")
-    description(mut o, a, prefs, t.description, [])?
-    o.push_str("<dl>")
-    if t.created_at != "" {
-        o.push_str("<dt>Created</dt><dd>")
-        gostd.html.push_escape(mut o, misc.try_format_rfc3339(t.created_at))
-        o.push_str("</dd>")
-    }
-    o.push_str("<dt>Last modified</dt><dd>")
-    gostd.html.push_escape(mut o, misc.try_format_rfc3339(t.last_modified))
-    o.push_str("</dd>")
-    if t.tag_list != "" {
-        o.push_str("<dt>Tags</dt><dd>")
-        gostd.html.push_escape(mut o, sc.tag_list_parser(t.tag_list))
-        o.push_str("</dd>")
-    }
-    o.push_str("</dl><details><summary>Advanced info</summary><div class=\"fold\"><dl>")
-    if t.license != "" {
-        o.push_str("<dt>License</dt><dd>")
-        gostd.html.push_escape(mut o, t.license)
-        o.push_str("</dd>")
-    }
-    if t.isrc != "" {
-        o.push_str("<dt>ISRC</dt><dd>")
-        gostd.html.push_escape(mut o, t.isrc)
-        o.push_str("</dd>")
-    }
-    if t.iswc != "" {
-        o.push_str("<dt>ISWC</dt><dd>")
-        gostd.html.push_escape(mut o, t.iswc)
-        o.push_str("</dd>")
-    }
-    if t.upc_or_ean != "" {
-        o.push_str("<dt>UPC/EAN</dt><dd>")
-        gostd.html.push_escape(mut o, t.upc_or_ean)
-        o.push_str("</dd>")
-    }
-    o.push_str("<dt>Policy</dt><dd>")
-    gostd.html.push_escape(mut o, t.policy)
-    o.push_str("</dd></dl></div></details></aside><div><h2>Comments</h2>")
+// last_time = the time of the last comment before this list
+fn comments_section(a: app.State, prefs: cfg.Preferences, t: sc.Track, comments: Option<sc.Paginated<sc.Comment>>, last_time: i64) -> html.Html fails { gostd.Err } {
+    let list = html.Html.empty()
+    let text = "load comments"
+    let href = "?pagination=%3Flimit%3D20%26threaded%3D1"
     if comments is .Some(cs) {
-        o.push_str("<div id=\"comments\">")
-        comments_list(mut o, a, prefs, cs, last_comment_time)?
-        o.push_str("</div>")
-        if cs.next_href != "" {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(cs.next_href, sc.H + 18 + t.id.len())?))
-            o.push_str("\" rel=\"noreferrer\" onclick=\"event.preventDefault(); comments(this)\" data-id=\"")
-            gostd.html.push_escape(mut o, t.id)
-            o.push_str("\">more comments</a>")
-        }
-    } else {
-        o.push_str("<div id=\"comments\"></div><a class=\"btn\" href=\"?pagination=%3Flimit%3D20%26threaded%3D1\" data-id=\"")
-        gostd.html.push_escape(mut o, t.id)
-        o.push_str("\" onclick=\"event.preventDefault(); comments(this)\">load comments</a>")
+        list = comments_list(a, prefs, cs, last_time)?
+        text = "more comments"
+        href = if cs.next_href != "" { "?pagination=${gostd.url.query_escape(gostd.after(cs.next_href, sc.H + 18 + t.id.len())?)}" } else { "" }
     }
-    o.push_str("</div></div>")
-    if has_controls {
-        let next = if next_track is .Some(nt) { next_link(.Some(t.clone()), nt, playlist, mode, "") } else { "" }
-        player_bar(mut o, t, next)
+    let button = html.when(href != "") {
+        html"""
+            <a class="btn" href="$href" rel="noreferrer" data-id="${t.id}" onclick="event.preventDefault(); comments(this)">$text</a>
+            """
     }
-    o.push_str("<script async src=\"/_/static/comments.js\"></script>")
+
+    // comments.js adds to the list, and the CSS looks if it is empty
+    html"""
+        <h2>Comments</h2>
+        <div id="comments">$list</div>
+        $button
+        """
 }
 
-pub fn comments_list(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, comments: sc.Paginated<sc.Comment>, last_time_in: i64) needs { http.Client } fails { gostd.Err } {
-    let last_time = last_time_in
-    for c in comments.collection {
-        let is_reply = last_time == c.timestamp
-        last_time = c.timestamp
-        o.push_str("<div")
-        if is_reply {
-            o.push_str(" class=\"listing listing-reply\"")
-        } else {
-            o.push_str(" class=\"listing\"")
-        }
-        o.push_str("><img")
-        if c.author.avatar != "" {
-            o.push_str(" src=\"")
-            push_url(mut o, c.author.avatar)
-            o.push_str("\"")
-        } else {
-            o.push_str(" src=\"/_/static/placeholder.jpg\"")
-        }
-        o.push_str("><div class=\"comment\"><h3><a class=\"link\" href=\"")
-        o.push_str("/")
-        gostd.html.push_escape(mut o, c.author.permalink)
-        o.push_str("\">")
-        gostd.html.push_escape(mut o, c.author.username)
-        o.push_str("</a> at <a class=\"link\" href=\"#\" data-timestamp=\"")
-        o.push_str("${c.timestamp}")
-        o.push_str("\">")
-        gostd.html.push_escape(mut o, misc.format_timecode(c.timestamp))
-        o.push_str("</a></h3><p>")
-        if prefs.parse_descriptions {
-            o.push_str(textparsing.format(a.links, c.body)?)
-        } else {
-            gostd.html.push_escape(mut o, c.body)
-        }
-        o.push_str("</p></div></div>")
-    }
+pub fn comments_list(a: app.State, prefs: cfg.Preferences, comments: sc.Paginated<sc.Comment>, last_time: i64) -> html.Html fails { gostd.Err } {
+    let cs = comments.collection
+    html.each_indexed(cs) { c, i =>
+        // a reply has the same time as the comment before it
+        let before = if i == 0 { last_time } else { cs[i - 1].timestamp }
+        comment(a, prefs, c, before == c.timestamp)?
+    }?
 }
 
-pub fn track_embed(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, tr: Option<sc.Transcoding>, stream: sc.Stream, display_err: str) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><link rel=\"stylesheet\" href=\"/_/static/global.css\"><title>bloodcloak</title></head><body class=\"embed\">")
-    ink_defs(mut o)
-    if t.artwork != "" {
-        o.push_str("<img src=\"")
-        push_url(mut o, t.artwork)
-        o.push_str("\" class=\"cover\">")
-    }
-    o.push_str("<h1>")
-    gostd.html.push_escape(mut o, t.title)
-    o.push_str("</h1>")
-    track_player(mut o, a, prefs, t, tr, stream, display_err, false, .None, .None, "", "")?
-    user_item(mut o, a, t.author)?
-    o.push_str("</body></html>")
+fn comment(a: app.State, prefs: cfg.Preferences, c: sc.Comment, reply: bool) -> html.Html fails { gostd.Err } {
+    let class = if reply { "listing listing-reply" } else { "listing" }
+    html"""
+        <div class="$class">
+            <img src="${cover(c.author.avatar)}">
+            <div class="comment">
+                <h3><a class="link" href="/${c.author.permalink}">${c.author.username}</a> at <a class="link" href="#" data-timestamp="${c.timestamp}">${misc.format_timecode(c.timestamp)}</a></h3>
+                <p>${rich_text(a, prefs, c.body)?}</p>
+            </div>
+        </div>
+        """
 }
 
-pub fn search_tracks(mut o: std.bytes.Bytes, a: app.State, p: sc.Paginated<sc.Track>, prefs: cfg.Preferences, content: str) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<p class=\"count\">Found ")
-    o.push_str("${p.total}")
-    o.push_str(" tracks</p>")
-    if p.collection.is_empty() && p.total != 0 {
-        o.push_str("<p>no more results</p>")
-    } else {
-        tracks_open(mut o, 0)
-        for track in p.collection {
-            track_item(mut o, a, track, true, "")?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" && p.collection.len().to_i64() != p.total {
-            o.push_str("<a class=\"btn\" href=\"")
-            gostd.html.push_escape(mut o, "?type=tracks&pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 15)?))
-            o.push_str("\" rel=\"noreferrer\">more tracks</a>")
-        }
-    }
+pub fn track(a: app.State, prefs: cfg.Preferences, t: sc.Track, p: Playback, comments: Option<sc.Paginated<sc.Comment>>, last_comment_time: i64) -> html.Html needs { http.Client } fails { gostd.Err } {
+    let has_controls = prefs.waveform && p.err == "" && prefs.player != cfg.NONE_PLAYER && p.stream.url != ""
+    let genre = html.when(t.genre != "") { html"<a href=\"/tags/${t.genre}\" class=\"tag\">${t.genre}</a>" }
+
+    html"""
+        ${track_hero(t)}
+        <div class="actions">
+            ${html.when(has_controls) { play_button() }}
+            $genre
+            <div class="track-meta">
+                ${track_count(play_icon(), "plays", t.played)}
+                ${track_count(like_icon(), "likes", t.likes)}
+                ${track_count(repost_icon(), "reposts", t.reposted)}
+            </div>
+        </div>
+        ${track_player(a, prefs, t, p)}
+        ${track_tabs(a, prefs, t)}
+        ${playback_info(t, p)}
+        <div class="columns">
+            <aside>${track_about(a, prefs, t)?}</aside>
+            <div>${comments_section(a, prefs, t, comments, last_comment_time)?}</div>
+        </div>
+        ${html.when(has_controls) { player_bar(t, p.next(t)) }}
+        <script async src="/_/static/comments.js"></script>
+        """
 }
 
-pub fn related_tracks(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, p: sc.Paginated<sc.Track>) needs { http.Client } fails { gostd.Err } {
-    track_hero(mut o, t, t.href())
-    track_buttons(mut o, a, prefs, "related tracks", t)?
-    if p.collection.is_empty() {
-        o.push_str("<p>no more results</p>")
-    } else {
-        tracks_open(mut o, 0)
-        for track in p.collection {
-            track_item(mut o, a, track, true, "")?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 17 + t.id.len())?))
-            o.push_str("\" rel=\"noreferrer\">more tracks</a>")
-        }
-    }
+pub fn track_embed(a: app.State, prefs: cfg.Preferences, t: sc.Track, p: Playback) -> html.Html needs { http.Client } {
+    let image = html.when(t.artwork != "") { html"<img src=\"${t.artwork}\" class=\"cover\">" }
+
+    html"""
+        <!doctype html>
+        <html lang="en">
+        <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <link rel="stylesheet" href="/_/static/global.css">
+            <title>bloodcloak</title>
+        </head>
+        <body class="embed">
+            ${ink_defs()}
+            $image
+            <h1>${t.title}</h1>
+            ${track_player(a, prefs, t, p)}
+            ${user_item(t.author)}
+        </body>
+        </html>
+        """
 }
 
-pub fn track_in_albums(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, p: sc.Paginated<sc.Playlist>) needs { http.Client } fails { gostd.Err } {
-    track_hero(mut o, t, t.href())
-    track_buttons(mut o, a, prefs, "in albums", t)?
-    if p.collection.is_empty() {
-        o.push_str("<p>no more albums</p>")
-    } else {
-        o.push_str("<div class=\"cards\">")
-        for playlist in p.collection {
-            playlist_item(mut o, a, playlist, true)?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 16 + t.id.len())?))
-            o.push_str("\" rel=\"noreferrer\">more albums</a>")
-        }
-    }
+// track_list = a page with a list that belongs to a track
+fn track_list<T>(a: app.State, prefs: cfg.Preferences, t: sc.Track, current: str, p: sc.Paginated<T>, what: str, list: html.Html, next: html.Html) -> html.Html {
+    html"""
+        ${track_hero(t, t.href())}
+        ${track_tabs(a, prefs, t, current)}
+        ${if p.collection.is_empty() { html"<p>no more $what</p>" } else { html"$list$next" }}
+        """
 }
 
-pub fn track_in_playlists(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, p: sc.Paginated<sc.Playlist>) needs { http.Client } fails { gostd.Err } {
-    track_hero(mut o, t, t.href())
-    track_buttons(mut o, a, prefs, "in playlists", t)?
-    if p.collection.is_empty() {
-        o.push_str("<p>no more playlists</p>")
-    } else {
-        o.push_str("<div class=\"cards\">")
-        for playlist in p.collection {
-            playlist_item(mut o, a, playlist, true)?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 34 + t.id.len())?))
-            o.push_str("\" rel=\"noreferrer\">more playlists</a>")
-        }
-    }
+pub fn related_tracks(a: app.State, prefs: cfg.Preferences, t: sc.Track, p: sc.Paginated<sc.Track>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 17 + t.id.len(), "more tracks")?
+    track_list(a, prefs, t, "related tracks", p, "results", tracks(p.collection, true), next)
+}
+
+pub fn track_in_albums(a: app.State, prefs: cfg.Preferences, t: sc.Track, p: sc.Paginated<sc.Playlist>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 16 + t.id.len(), "more albums")?
+    track_list(a, prefs, t, "in albums", p, "albums", playlist_cards(p.collection, true), next)
+}
+
+pub fn track_in_playlists(a: app.State, prefs: cfg.Preferences, t: sc.Track, p: sc.Paginated<sc.Playlist>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 34 + t.id.len(), "more playlists")?
+    track_list(a, prefs, t, "in playlists", p, "playlists", playlist_cards(p.collection, true), next)
 }

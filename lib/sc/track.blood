@@ -535,16 +535,16 @@ fn decode_waveform(c: std.json.Cursor) -> (Vec<u64>, u64) fails { std.json.Bad }
     (move samples, height)
 }
 
-// render_waveform writes nothing if a step fails
-pub fn Track.render_waveform(t: Track, a: app.State, mut o: std.bytes.Bytes) needs { http.Client } {
-    if t.waveform == "" { return }
+// waveform_path = the bars as the path of an SVG with 200 x 100 units, empty if a step fails
+pub fn Track.waveform_path(t: Track, a: app.State) -> str needs { http.Client } {
+    if t.waveform == "" { return "" }
     let (samples, height) = try {
         let req = generic_request(a, t.waveform)?
         decode_waveform(std.json.Cursor.new(fasthttp.do_with_retry(req)?.data()))?
-    } catch { _ => return }
-    if samples.is_empty() || height == 0 { return }
+    } catch { _ => return "" }
+    if samples.is_empty() || height == 0 { return "" }
 
-    o.push_str("<svg class=\"waveform\" viewBox=\"0 0 200 100\" preserveAspectRatio=\"none\"><defs><clipPath id=\"wf-p\"><rect x=\"0\" y=\"0\" width=\"0\" height=\"100\"/></clipPath></defs><path d=\"")
+    let path = ""
     let target_bars: u64 = 200
     let center: u64 = 50 // svgHeight / 2
 
@@ -553,11 +553,11 @@ pub fn Track.render_waveform(t: Track, a: app.State, mut o: std.bytes.Bytes) nee
     let i: u64 = 0
     while i < samples.len() && count < target_bars {
         let h = std.num.max(samples[i].wrapping_mul(center) / height, 1)
-        o.push_str("M$count,${center.wrapping_sub(h)}V${center.wrapping_add(h)}")
+        path.push("M$count,${center.wrapping_sub(h)}V${center.wrapping_add(h)}")
         count += 1
         i += step
     }
-    o.push_str("\" fill=\"none\" stroke-width=\"0.6\"/></svg>")
+    path
 }
 
 pub struct DisabledFormats {

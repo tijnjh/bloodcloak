@@ -1,0 +1,99 @@
+namespace templates
+
+// the lists of tracks, playlists and users
+
+// listing = a row or a card, the list around it decides. sub = the line under the title.
+// end = the columns at the end of a row
+fn listing(href: str, image: str, title: str, sub: html.Html, round: bool = false, end: html.Html = html.Html.empty()) -> html.Html {
+    let class = if round { "listing user" } else { "listing" }
+    html"""
+        <a class="$class" href="$href">
+            <img loading="lazy" fetchpriority="low" src="${cover(image)}">
+            <div class="meta">
+                <h3>$title</h3>
+                $sub
+            </div>
+            $end
+        </a>
+        """
+}
+
+// href replaces the link to the track, for the playback of a list
+fn track_item(track: sc.Track, show_username: bool, href: str = "") -> html.Html {
+    if track.title == "" { return html.Html.empty() }
+
+    let link = if href != "" { href.clone() } else { track.href() }
+    let author = html.when(show_username) { html"<span>${track.author.username}</span>" }
+    let plays = if track.played > 0 { misc.humanize_number(track.played) } else { "" }
+    let end = html"""
+        <span class="plays">$plays</span>
+        <span class="time">${clock(track.duration)}</span>
+        """
+
+    listing(link, track.artwork, track.title, author, false, end)
+}
+
+fn playlist_item(playlist: sc.Playlist, show_username: bool) -> html.Html {
+    let author = html.when(show_username) { html"<span>${playlist.author.username}</span>" }
+    listing(playlist.href(), playlist.artwork, playlist.title, html"$author<p>${playlist.tracks_count()} tracks</p>")
+}
+
+fn user_item(user: sc.User) -> html.Html {
+    listing("/${user.permalink}", user.avatar, user.username, byline_text(user.full_name), true)
+}
+
+// mixed_item = a track, playlist or user of a search result or a selection
+fn mixed_item(item: sc.UserPlaylistTrack) -> html.Html {
+    match item.kind {
+        "user" => {
+            let name = html.when(item.full_name != "") { html"<p>${item.full_name}</p>" }
+            listing(item.href(), item.avatar, item.username, name, true)
+        }
+        "track" => listing(item.href(), item.artwork, item.title, html"<span>${item.author_username}</span>"),
+        _ => listing(item.href(), item.artwork, item.title, html"<p>${item.tracks_count()} tracks</p>"),
+    }
+}
+
+// track_rows: first = the number of the first row, 0 for a list without numbers
+fn track_rows(items: html.Html, first: i64 = 0) -> html.Html {
+    let numbered = first > 0
+    let class = if numbered { "tracks numbered" } else { "tracks" }
+    // global.css starts the counter there
+    let start = html.Attrs.new().class(class).css_var("--before", html.Css.Value.number(std.num.max(first - 1, 0).to_f32()))
+    html"""
+        <div $start>
+            <div class="cols" aria-hidden="true">
+                ${html.when(numbered) { html"<span>#</span>" }}
+                <span>Title</span>
+                <span class="plays">Plays</span>
+                <span class="time">Time</span>
+            </div>
+            $items
+        </div>
+        """
+}
+
+fn tracks(tracks: Vec<sc.Track>, show_username: bool, first: i64 = 0) -> html.Html {
+    track_rows(html.each(tracks) { t => track_item(t, show_username) }, first)
+}
+
+fn rows(items: html.Html) -> html.Html { html"<div class=\"rows\">$items</div>" }
+
+fn cards(items: html.Html) -> html.Html { html"<div class=\"cards\">$items</div>" }
+
+fn playlist_cards(playlists: Vec<sc.Playlist>, show_username: bool) -> html.Html {
+    cards(html.each(playlists) { p => playlist_item(p, show_username) })
+}
+
+fn user_cards(users: Vec<sc.User>) -> html.Html { cards(html.each(users) { u => user_item(u) }) }
+
+fn more_button(text: str, href: str) -> html.Html {
+    html"<a class=\"btn\" href=\"$href\" rel=\"noreferrer\">$text</a>"
+}
+
+// next_page = the button for the next page of a list. skip = the length of the part of next_href before the arguments.
+// there is no button if the list is empty or has all of the items already. query = the arguments that stay, with a & at the end
+fn next_page<T>(p: sc.Paginated<T>, skip: u64, text: str, total: i64 = -1, query: str = "") -> html.Html fails { gostd.Err } {
+    if p.next_href == "" || p.collection.is_empty() || p.collection.len().to_i64() == total { return html.Html.empty() }
+    more_button(text, "?${query}pagination=${gostd.url.query_escape(gostd.after(p.next_href, skip)?)}")
+}

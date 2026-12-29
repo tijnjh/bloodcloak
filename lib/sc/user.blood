@@ -306,8 +306,7 @@ pub fn User.generate_feed(u: User, a: app.State, prefs: cfg.Preferences, base: s
         if use_image_proxy(a, prefs) { artwork = "$base$artwork" }
         artwork = gostd.replace_first(artwork, "-t200x200.", "-original.")
 
-        let d = std.bytes.Bytes.new()
-        try { track_description(mut d, a, prefs, track, artwork, link)? } catch {
+        let text = try { templates.feed_description(a, prefs, track, artwork, link)? } catch {
             gostd.Err { msg, .. } => {
                 misc.log_println("error generating ${u.permalink} (${track.permalink}) feed: $msg")
                 continue
@@ -318,7 +317,7 @@ pub fn User.generate_feed(u: User, a: app.State, prefs: cfg.Preferences, base: s
         gostd.xml.push_elem(mut o, "title", track.title)
         gostd.xml.push_elem(mut o, "link", link)
         o.push_str("<description>")
-        gostd.xml.push_cdata(mut o, d.to_str() ?? "")
+        gostd.xml.push_cdata(mut o, text.into_str())
         o.push_str("</description>")
         omit_empty(mut o, "category", track.genre)
         o.push_str("<guid isPermaLink=\"false\">")
@@ -331,26 +330,4 @@ pub fn User.generate_feed(u: User, a: app.State, prefs: cfg.Preferences, base: s
     if a.cfg.user_ttl != 0 { gostd.xml.push_elem(mut o, "ttl", "${a.cfg.user_ttl}") }
     o.push_str("</channel></rss>")
     o
-}
-
-// track_description = rss.templ
-fn track_description(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: Track, artwork: str, href: str) fails { gostd.Err } {
-    if artwork != "" {
-        o.push_str("<img src=\"")
-        templates.push_url(mut o, artwork)
-        o.push_str("\" width=\"300px\">")
-    }
-    o.push_str("<h1><a href=\"")
-    gostd.html.push_escape(mut o, href)
-    o.push_str("\">")
-    gostd.html.push_escape(mut o, t.title)
-    o.push_str("</a></h1><p style=\"white-space: pre-wrap;\">")
-    if t.description != "" {
-        if prefs.parse_descriptions {
-            o.push_str(textparsing.format(a.links, t.description)?)
-        } else {
-            gostd.html.push_escape(mut o, t.description)
-        }
-    }
-    o.push_str("</p>")
 }

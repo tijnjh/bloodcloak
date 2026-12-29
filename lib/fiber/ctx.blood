@@ -118,6 +118,12 @@ pub fn Ctx.send_str(mut c: Ctx, s: str) {
     c.res.body.push_str(s)
 }
 
+// send_html = Ctx.Render for a page that is complete
+pub fn Ctx.send_html(mut c: Ctx, page: html.Html) {
+    c.res.content_type = "text/html"
+    c.send_str(page.as_str())
+}
+
 // redirect = Ctx.Redirect().To, which escapes the bytes that a Location cannot hold
 pub fn Ctx.redirect(mut c: Ctx, status: u32, to: str) {
     let o = std.bytes.Bytes.with_capacity(to.len())

@@ -1,379 +1,120 @@
 namespace templates
 
-pub fn user_header(mut o: std.bytes.Bytes, a: app.State, u: sc.User) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<meta name=\"og:site_name\" content=\"bloodcloak\"><meta name=\"og:title\" content=\"")
-    gostd.html.push_escape(mut o, u.format_username())
-    o.push_str("\"><meta name=\"og:description\" content=\"")
-    gostd.html.push_escape(mut o, u.format_description())
-    o.push_str("\"><meta name=\"og:image\" content=\"")
-    gostd.html.push_escape(mut o, u.avatar)
-    o.push_str("\"><link rel=\"icon\" type=\"image/x-icon\" href=\"")
-    push_url(mut o, u.avatar)
-    o.push_str("\">")
+pub fn user_head(u: sc.User) -> html.Html {
+    social_tags("bloodcloak", u.format_username(), u.format_description(), u.avatar)
 }
 
-pub fn user_item(mut o: std.bytes.Bytes, a: app.State, user: sc.User) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<a class=\"listing user\" href=\"")
-    o.push_str("/")
-    gostd.html.push_escape(mut o, user.permalink)
-    o.push_str("\"><img loading=\"lazy\" fetchpriority=\"low\"")
-    if user.avatar != "" {
-        o.push_str(" src=\"")
-        push_url(mut o, user.avatar)
-        o.push_str("\"")
-    } else {
-        o.push_str(" src=\"/_/static/placeholder.jpg\"")
-    }
-    o.push_str("><div class=\"meta\"><h3>")
-    gostd.html.push_escape(mut o, user.username)
-    o.push_str("</h3>")
-    if user.full_name != "" {
-        o.push_str("<span>")
-        gostd.html.push_escape(mut o, user.full_name)
-        o.push_str("</span>")
-    }
-    o.push_str("</div></a>")
+fn user_count(u: sc.User, page: str, number: i64, what: str) -> html.Html {
+    html"""
+        <a href="/${u.permalink}/$page"><span title="$number">${misc.humanize_number(number)}</span> $what</a>
+        """
 }
 
-pub fn user_links(mut o: std.bytes.Bytes, a: app.State, links: Vec<sc.Link>) needs { http.Client } fails { gostd.Err } {
-    for link in links {
-        if !link.url.is_empty() {
-            o.push_str("<p><a class=\"link\"")
-            if link.url.starts_with("/") {
-                o.push_str(" href=\"")
-                gostd.html.push_escape(mut o, link.url)
-                o.push_str("\"")
-            } else {
-                o.push_str(" href=\"")
-                push_url(mut o, link.url)
-                o.push_str("\" referrerpolicy=\"no-referrer\" rel=\"external nofollow noopener noreferrer\" target=\"_blank\"")
-            }
-            o.push_str(">- ")
-            gostd.html.push_escape(mut o, link.title)
-            o.push_str("</a></p>")
-        }
-    }
+fn user_tabs(u: sc.User, current: str) -> html.Html {
+    let home = "/${u.permalink}"
+    html"""
+        <div class="btns">
+            ${tab("tracks", home, current)}
+            ${tab("popular tracks", "$home/popular-tracks", current)}
+            ${tab("playlists", "$home/sets", current)}
+            ${tab("albums", "$home/albums", current)}
+            ${tab("reposts", "$home/reposts", current)}
+            ${tab("related", "$home/_/related", current)}
+            ${tab("user station", "/discover/sets/${u.station}", current)}
+            ${tab("rss feed", "/_/rss/${u.permalink}", current)}
+            ${soundcloud_tab(home)}
+        </div>
+        """
 }
 
-pub fn user_base(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User) needs { http.Client } fails { gostd.Err } {
-    hero_open(mut o, "Artist", u.username, "", u.avatar)
-    if u.verified { o.push_str("<b class=\"stamp\">Verified</b>") }
-    byline_text(mut o, u.full_name)
-    o.push_str("<a href=\"")
-    o.push_str("/")
-    gostd.html.push_escape(mut o, u.permalink)
-    o.push_str("/followers")
-    o.push_str("\"><span title=\"")
-    o.push_str("${u.followers}")
-    o.push_str("\">")
-    gostd.html.push_escape(mut o, misc.humanize_number(u.followers))
-    o.push_str("</span> followers</a><a href=\"")
-    o.push_str("/")
-    gostd.html.push_escape(mut o, u.permalink)
-    o.push_str("/following")
-    o.push_str("\"><span title=\"")
-    o.push_str("${u.following}")
-    o.push_str("\">")
-    gostd.html.push_escape(mut o, misc.humanize_number(u.following))
-    o.push_str("</span> followings</a><a href=\"")
-    o.push_str("/")
-    gostd.html.push_escape(mut o, u.permalink)
-    o.push_str("/likes")
-    o.push_str("\"><span title=\"")
-    o.push_str("${u.liked}")
-    o.push_str("\">")
-    gostd.html.push_escape(mut o, misc.humanize_number(u.liked))
-    o.push_str("</span> liked</a>")
-    hero_close(mut o)
+// user_page = the page around each list of a user. current = the tab, empty for a list without one
+fn user_page(a: app.State, prefs: cfg.Preferences, u: sc.User, current: str, list: html.Html) -> html.Html fails { gostd.Err } {
+    let byline = html"""
+        ${html.when(u.verified) { html"<b class=\"stamp\">Verified</b>" }}
+        ${byline_text(u.full_name)}
+        ${user_count(u, "followers", u.followers, "followers")}
+        ${user_count(u, "following", u.following, "followings")}
+        ${user_count(u, "likes", u.liked, "liked")}
+        """
+
+    let about = html"""
+        ${description(a, prefs, u.description, u.web_profiles)?}
+        <dl>
+            ${detail("Tracks", "${u.tracks}")}
+            ${detail("Playlists and albums", "${u.playlists}")}
+            ${date_detail("Created", u.created_at)}
+            ${date_detail("Last modified", u.last_modified)}
+        </dl>
+        """
+
+    html"""
+        ${hero("Artist", u.username, "", u.avatar, byline)}
+        ${user_tabs(u, current)}
+        ${columns(list, about)}
+        """
 }
 
-// user_about is the column next to the list, or under it in a small window
-fn user_about(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User) needs { http.Client } fails { gostd.Err } {
-    o.push_str("</div><aside>")
-    description(mut o, a, prefs, u.description, u.web_profiles)?
-    o.push_str("<dl><dt>Tracks</dt><dd>")
-    o.push_str("${u.tracks}")
-    o.push_str("</dd><dt>Playlists and albums</dt><dd>")
-    o.push_str("${u.playlists}")
-    o.push_str("</dd>")
-    if u.created_at != "" {
-        o.push_str("<dt>Created</dt><dd>")
-        gostd.html.push_escape(mut o, misc.try_format_rfc3339(u.created_at))
-        o.push_str("</dd>")
-    }
-    o.push_str("<dt>Last modified</dt><dd>")
-    gostd.html.push_escape(mut o, misc.try_format_rfc3339(u.last_modified))
-    o.push_str("</dd></dl></aside></div>")
+// user_list writes the list with the button for the next page, or a note without items
+fn user_list<T>(p: sc.Paginated<T>, what: str, list: html.Html, next: html.Html) -> html.Html {
+    if p.collection.is_empty() { html"<span>no more $what</span>" } else { html"$list$next" }
 }
 
-struct Btn {
-    text: str,
-    href: str,
-    override_: bool,
-    external: bool,
+pub fn user_tracks(a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.Track>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 15 + u.id.len(), "more tracks", u.tracks)?
+    user_page(a, prefs, u, "tracks", user_list(p, "tracks", tracks(p.collection, false), next))?
 }
 
-fn btn(text: str, href: str, override_: bool, external: bool) -> Btn {
-    Btn { text: text.clone(), href: href.clone(), override_, external }
+pub fn user_top_tracks(a: app.State, prefs: cfg.Preferences, u: sc.User, t: Vec<sc.Track>) -> html.Html fails { gostd.Err } {
+    let list = if t.is_empty() { html"<span>no popular tracks</span>" } else { tracks(t, false, 1) }
+    user_page(a, prefs, u, "popular tracks", list)?
 }
 
-pub fn user_buttons(mut o: std.bytes.Bytes, a: app.State, current: str, user: sc.User) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<div class=\"btns\">")
-    let buttons = [
-        btn("tracks", "", false, false),
-        btn("popular tracks", "/popular-tracks", false, false),
-        btn("playlists", "/sets", false, false),
-        btn("albums", "/albums", false, false),
-        btn("reposts", "/reposts", false, false),
-        btn("related", "/_/related", false, false),
-        btn("user station", "/discover/sets/${user.station}", true, false),
-        btn("rss feed", "/_/rss/${user.permalink}", true, false),
-        btn("view on soundcloud", "https://soundcloud.com/${user.permalink}", true, true),
-    ]
-    for b in buttons {
-        o.push_str("<a")
-        if b.text == current {
-            o.push_str(" class=\"btn active\"")
-        } else {
-            o.push_str(" class=\"btn\"")
-            if b.override_ {
-                o.push_str(" href=\"")
-                gostd.html.push_escape(mut o, b.href)
-                o.push_str("\"")
-            } else {
-                o.push_str(" href=\"")
-                o.push_str("/")
-                gostd.html.push_escape(mut o, user.permalink)
-                gostd.html.push_escape(mut o, b.href)
-                o.push_str("\"")
-            }
-            if b.external {
-                o.push_str(" referrerpolicy=\"no-referrer\" rel=\"external nofollow noopener noreferrer\" target=\"_blank\"")
-            }
-        }
-        o.push_str(">")
-        gostd.html.push_escape(mut o, b.text)
-        o.push_str("</a>")
-    }
-    o.push_str("</div>")
+pub fn user_playlists(a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.Playlist>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 33 + u.id.len(), "more playlists", p.total)?
+    user_page(a, prefs, u, "playlists", user_list(p, "playlists", playlist_cards(p.collection, false), next))?
 }
 
-pub fn user(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.Track>) needs { http.Client } fails { gostd.Err } {
-    user_base(mut o, a, prefs, u)?
-    user_buttons(mut o, a, "tracks", u)?
-    o.push_str("<div class=\"columns\"><div>")
-    if !p.collection.is_empty() {
-        tracks_open(mut o, 0)
-        for track in p.collection {
-            track_item(mut o, a, track, false, "")?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" && p.collection.len().to_i64() != u.tracks {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 15 + u.id.len())?))
-            o.push_str("\" rel=\"noreferrer\">more tracks</a>")
-        }
-    } else {
-        o.push_str("<span>no more tracks</span>")
-    }
-    user_about(mut o, a, prefs, u)?
+pub fn user_albums(a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.Playlist>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 15 + u.id.len(), "more albums", p.total)?
+    user_page(a, prefs, u, "albums", user_list(p, "albums", playlist_cards(p.collection, false), next))?
 }
 
-pub fn user_playlists(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.Playlist>) needs { http.Client } fails { gostd.Err } {
-    user_base(mut o, a, prefs, u)?
-    user_buttons(mut o, a, "playlists", u)?
-    o.push_str("<div class=\"columns\"><div>")
-    if !p.collection.is_empty() {
-        o.push_str("<div class=\"cards\">")
-        for playlist in p.collection {
-            playlist_item(mut o, a, playlist, false)?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" && p.collection.len().to_i64() != p.total {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 33 + u.id.len())?))
-            o.push_str("\" rel=\"noreferrer\">more playlists</a>")
-        }
-    } else {
-        o.push_str("<span>no more playlists</span>")
-    }
-    user_about(mut o, a, prefs, u)?
+// track_or_playlist = an item of the reposts or the likes
+fn track_or_playlist(track: Option<sc.Track>, playlist: Option<sc.Playlist>) -> html.Html {
+    if track is .Some(t) { track_item(t, true) }
+    else if playlist is .Some(l) { playlist_item(l, true) }
+    else { html.Html.empty() }
 }
 
-pub fn user_albums(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.Playlist>) needs { http.Client } fails { gostd.Err } {
-    user_base(mut o, a, prefs, u)?
-    user_buttons(mut o, a, "albums", u)?
-    o.push_str("<div class=\"columns\"><div>")
-    if !p.collection.is_empty() {
-        o.push_str("<div class=\"cards\">")
-        for playlist in p.collection {
-            playlist_item(mut o, a, playlist, false)?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" && p.collection.len().to_i64() != p.total {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 15 + u.id.len())?))
-            o.push_str("\" rel=\"noreferrer\">more albums</a>")
-        }
-    } else {
-        o.push_str("<span>no more albums</span>")
-    }
-    user_about(mut o, a, prefs, u)?
-}
-
-pub fn user_reposts(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.Repost>) needs { http.Client } fails { gostd.Err } {
-    user_base(mut o, a, prefs, u)?
-    user_buttons(mut o, a, "reposts", u)?
-    o.push_str("<div class=\"columns\"><div>")
-    if !p.collection.is_empty() {
-        o.push_str("<div class=\"rows\">")
-        for repost in p.collection {
-            if repost.type_ == sc.TRACK_REPOST && repost.track is .Some(t) {
-                track_item(mut o, a, t, true, "")?
-            } else if repost.type_ == sc.PLAYLIST_REPOST && repost.playlist is .Some(l) {
-                playlist_item(mut o, a, l, true)?
-            }
-        }
-        o.push_str("</div>")
-        if p.next_href != "" && p.collection.len().to_i64() != p.total {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 23 + u.id.len())?))
-            o.push_str("\" rel=\"noreferrer\">more reposts</a>")
-        }
-    } else {
-        o.push_str("<span>no more reposts</span>")
-    }
-    user_about(mut o, a, prefs, u)?
-}
-
-pub fn user_likes(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.Like>) needs { http.Client } fails { gostd.Err } {
-    user_base(mut o, a, prefs, u)?
-    user_buttons(mut o, a, "", u)?
-    o.push_str("<div class=\"columns\"><div>")
-    o.push_str("<h2>Likes</h2>")
-    if !p.collection.is_empty() {
-        o.push_str("<div class=\"rows\">")
-        for like in p.collection {
-            if like.track is .Some(t) {
-                track_item(mut o, a, t, true, "")?
-            } else if like.playlist is .Some(l) {
-                playlist_item(mut o, a, l, true)?
-            }
-        }
-        o.push_str("</div>")
-        if p.next_href != "" && p.collection.len().to_i64() != p.total {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 14 + u.id.len())?))
-            o.push_str("\" rel=\"noreferrer\">more likes</a>")
-        }
-    } else {
-        o.push_str("<span>no more likes</span>")
-    }
-    user_about(mut o, a, prefs, u)?
-}
-
-pub fn user_related(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User, r: Vec<sc.User>) needs { http.Client } fails { gostd.Err } {
-    user_base(mut o, a, prefs, u)?
-    user_buttons(mut o, a, "related", u)?
-    o.push_str("<div class=\"columns\"><div>")
-    if !r.is_empty() {
-        o.push_str("<div class=\"cards\">")
-        for u in r {
-            user_item(mut o, a, u)?
-        }
-        o.push_str("</div>")
-    } else {
-        o.push_str("<span>no related users</span>")
-    }
-    user_about(mut o, a, prefs, u)?
-}
-
-pub fn user_top_tracks(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User, t: Vec<sc.Track>) needs { http.Client } fails { gostd.Err } {
-    user_base(mut o, a, prefs, u)?
-    user_buttons(mut o, a, "popular tracks", u)?
-    o.push_str("<div class=\"columns\"><div>")
-    if !t.is_empty() {
-        tracks_open(mut o, 1)
-        for track in t {
-            track_item(mut o, a, track, false, "")?
-        }
-        o.push_str("</div>")
-    } else {
-        o.push_str("<span>no popular tracks</span>")
-    }
-    user_about(mut o, a, prefs, u)?
-}
-
-pub fn user_followers(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.User>) needs { http.Client } fails { gostd.Err } {
-    user_base(mut o, a, prefs, u)?
-    user_buttons(mut o, a, "", u)?
-    o.push_str("<div class=\"columns\"><div>")
-    o.push_str("<h2>Followers</h2>")
-    if !p.collection.is_empty() {
-        o.push_str("<div class=\"cards\">")
-        for user in p.collection {
-            user_item(mut o, a, user)?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" && p.collection.len().to_i64() != p.total {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 18 + u.id.len())?))
-            o.push_str("\" rel=\"noreferrer\">more users</a>")
-        }
-    } else {
-        o.push_str("<span>no more users</span>")
-    }
-    user_about(mut o, a, prefs, u)?
-}
-
-pub fn user_following(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.User>) needs { http.Client } fails { gostd.Err } {
-    user_base(mut o, a, prefs, u)?
-    user_buttons(mut o, a, "", u)?
-    o.push_str("<div class=\"columns\"><div>")
-    o.push_str("<h2>Following</h2>")
-    if !p.collection.is_empty() {
-        o.push_str("<div class=\"cards\">")
-        for user in p.collection {
-            user_item(mut o, a, user)?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" && p.collection.len().to_i64() != p.total {
-            o.push_str("<a class=\"btn\" href=\"")
-            o.push_str("?pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 19 + u.id.len())?))
-            o.push_str("\" rel=\"noreferrer\">more users</a>")
-        }
-    } else {
-        o.push_str("<span>no more users</span>")
-    }
-    user_about(mut o, a, prefs, u)?
-}
-
-pub fn search_users(mut o: std.bytes.Bytes, a: app.State, p: sc.Paginated<sc.User>, prefs: cfg.Preferences, content: str) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<p class=\"count\">Found ")
-    o.push_str("${p.total}")
-    o.push_str(" users</p>")
-    if p.collection.is_empty() {
-        if p.total != 0 {
-            o.push_str("<p>no more results</p>")
-        }
-    } else {
-        o.push_str("<div class=\"cards\">")
-        for user in p.collection {
-            user_item(mut o, a, user)?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" && p.collection.len().to_i64() != p.total {
-            o.push_str("<a class=\"btn\" href=\"")
-            gostd.html.push_escape(mut o, "?type=users&pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 14)?))
-            o.push_str("\" rel=\"noreferrer\">more users</a>")
+pub fn user_reposts(a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.Repost>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 23 + u.id.len(), "more reposts", p.total)?
+    let items = html.each(p.collection) { r =>
+        match r.type_ {
+            x if x == sc.TRACK_REPOST => track_or_playlist(r.track, .None),
+            x if x == sc.PLAYLIST_REPOST => track_or_playlist(.None, r.playlist),
+            _ => html.Html.empty(),
         }
     }
+    user_page(a, prefs, u, "reposts", user_list(p, "reposts", rows(items), next))?
+}
+
+pub fn user_likes(a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.Like>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 14 + u.id.len(), "more likes", p.total)?
+    let list = user_list(p, "likes", rows(html.each(p.collection) { l => track_or_playlist(l.track, l.playlist) }), next)
+    user_page(a, prefs, u, "", html"<h2>Likes</h2>$list")?
+}
+
+pub fn user_followers(a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.User>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 18 + u.id.len(), "more users", p.total)?
+    user_page(a, prefs, u, "", html"<h2>Followers</h2>${user_list(p, "users", user_cards(p.collection), next)}")?
+}
+
+pub fn user_following(a: app.State, prefs: cfg.Preferences, u: sc.User, p: sc.Paginated<sc.User>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 19 + u.id.len(), "more users", p.total)?
+    user_page(a, prefs, u, "", html"<h2>Following</h2>${user_list(p, "users", user_cards(p.collection), next)}")?
+}
+
+pub fn user_related(a: app.State, prefs: cfg.Preferences, u: sc.User, r: Vec<sc.User>) -> html.Html fails { gostd.Err } {
+    let list = if r.is_empty() { html"<span>no related users</span>" } else { user_cards(r) }
+    user_page(a, prefs, u, "related", list)?
 }

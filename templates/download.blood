@@ -1,50 +1,57 @@
 namespace templates
 
-pub fn sel_audio2(mut o: std.bytes.Bytes, a: app.State, name: str, selected: str, f: sc.DisabledFormats) needs { http.Client } fails { gostd.Err } {
-    sel(mut o, name, [
+fn text_row(label: str, name: str, value: str) -> html.Html {
+    row(label, html"<input name=\"$name\" type=\"text\" autocomplete=\"off\" value=\"$value\">")
+}
+
+// download_fields = the parts that the page and the dialog have in common
+fn download_fields(prefs: cfg.Preferences, t: sc.Track, f: sc.DisabledFormats) -> html.Html {
+    let formats = sel("audio", [
         opt(cfg.AUDIO_AAC_HQ, "M4A AAC 256kb/s", f.get(cfg.AUDIO_AAC_HQ)),
         opt(cfg.AUDIO_AAC, "M4A AAC 160kb/s", f.get(cfg.AUDIO_AAC)),
         opt(cfg.AUDIO_MP3, "MP3 128kb/s", f.get(cfg.AUDIO_MP3)),
         opt(cfg.AUDIO_AAC_LQ, "M4A AAC 96kb/s", f.get(cfg.AUDIO_AAC_LQ)),
-    ], selected)
+    ], prefs.restream_audio)
+
+    html"""
+        $formats
+        <details>
+            <summary>File metadata</summary>
+            <div class="fold">
+                ${text_row("Title", "title", t.title)}
+                ${text_row("Author", "author", t.author.username)}
+                ${text_row("Genre", "genre", t.genre)}
+            </div>
+        </details>
+        <button type="submit" class="btn">Download</button>
+        """
 }
 
-pub fn text_input(mut o: std.bytes.Bytes, a: app.State, name: str, value: str) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<input name=\"")
-    gostd.html.push_escape(mut o, name)
-    o.push_str("\" type=\"text\" autocomplete=\"off\" value=\"")
-    gostd.html.push_escape(mut o, value)
-    o.push_str("\">")
+fn download_title(t: sc.Track) -> html.Html {
+    html"<h1><a href=\"${t.href()}\" id=\"title\">${t.title}</a></h1>"
 }
 
-pub fn download_track(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: sc.Track, disabled_formats: sc.DisabledFormats) needs { http.Client } fails { gostd.Err } {
-    if t.artwork != "" {
-        o.push_str("<img src=\"")
-        push_url(mut o, t.artwork)
-        o.push_str("\" class=\"cover\">")
-    }
-    o.push_str("<h1><a href=\"")
-    gostd.html.push_escape(mut o, t.href())
-    o.push_str("\" id=\"title\">")
-    gostd.html.push_escape(mut o, t.title)
-    o.push_str("</a></h1>")
-    if t.policy == sc.POLICY_SNIP {
-        alert_open(mut o, a, "warning")?
-        o.push_str("Full track not available, only a 30-second snippet.")
-        alert_close(mut o)
-    }
-    if t.media.has_drm() {
-        alert_open(mut o, a, "warning")?
-        o.push_str("Soundcloud is forcing DRM for this track. Downloads most likely won't work")
-        alert_close(mut o)
-    }
-    o.push_str("<form class=\"form\" method=\"post\" autocomplete=\"off\" onsubmit=\"setTimeout(function(){location='/'+location.pathname.split('/').slice(3).join('/')},7500)\">")
-    sel_audio2(mut o, a, "audio", prefs.restream_audio, disabled_formats)?
-    o.push_str("<details><summary>File metadata</summary><div class=\"fold\"><label class=\"row\">Title")
-    text_input(mut o, a, "title", t.title)?
-    o.push_str("</label><label class=\"row\">Author")
-    text_input(mut o, a, "author", t.author.username)?
-    o.push_str("</label><label class=\"row\">Genre")
-    text_input(mut o, a, "genre", t.genre)?
-    o.push_str("</label></div></details><button type=\"submit\" class=\"btn\">Download</button></form>")
+fn download_modal(prefs: cfg.Preferences, t: sc.Track) -> html.Html {
+    modal("download", html"""
+        ${download_title(t)}
+        <form action="/_/download${t.href()}" method="post" autocomplete="off" class="form">
+            ${download_fields(prefs, t, t.get_disabled_formats())}
+        </form>
+        """)
+}
+
+pub fn download_track(prefs: cfg.Preferences, t: sc.Track, disabled_formats: sc.DisabledFormats) -> html.Html {
+    let image = html.when(t.artwork != "") { html"<img src=\"${t.artwork}\" class=\"cover\">" }
+    let snippet = html.when(t.policy == sc.POLICY_SNIP) { warning(html"Full track not available, only a 30-second snippet.") }
+    let drm = html.when(t.media.has_drm()) { warning(html"Soundcloud is forcing DRM for this track. Downloads most likely won't work") }
+
+    html"""
+        $image
+        ${download_title(t)}
+        $snippet
+        $drm
+        <form class="form" method="post" autocomplete="off" onsubmit="setTimeout(function(){location='/'+location.pathname.split('/').slice(3).join('/')},7500)">
+            ${download_fields(prefs, t, disabled_formats)}
+        </form>
+        """
 }

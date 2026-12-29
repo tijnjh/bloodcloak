@@ -1,0 +1,29 @@
+namespace templates
+
+fn found(total: i64, what: str) -> html.Html { html"<p class=\"count\">Found $total $what</p>" }
+
+// results writes the list, or a note if a page after the last one is open
+fn results<T>(p: sc.Paginated<T>, what: str, list: html.Html, next: html.Html) -> html.Html {
+    let body = if !p.collection.is_empty() { html"$list$next" } else if p.total != 0 { html"<p>no more results</p>" } else { html.Html.empty() }
+    html"${found(p.total, what)}$body"
+}
+
+pub fn search(p: sc.Paginated<sc.UserPlaylistTrack>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 8, "more results", p.total, "type=any&")?
+    results(p, "results", rows(html.each(p.collection) { i => mixed_item(i) }), next)
+}
+
+pub fn search_tracks(p: sc.Paginated<sc.Track>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 15, "more tracks", p.total, "type=tracks&")?
+    results(p, "tracks", tracks(p.collection, true), next)
+}
+
+pub fn search_users(p: sc.Paginated<sc.User>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 14, "more users", p.total, "type=users&")?
+    results(p, "users", user_cards(p.collection), next)
+}
+
+pub fn search_playlists(p: sc.Paginated<sc.Playlist>) -> html.Html fails { gostd.Err } {
+    let next = next_page(p, sc.H + 18, "more playlists", p.total, "type=playlists&")?
+    results(p, "playlists", playlist_cards(p.collection, true), next)
+}

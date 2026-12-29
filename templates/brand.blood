@@ -4,14 +4,54 @@ namespace templates
 // the word is BLOODCLOAK in Anton (OFL 1.1) as one path
 
 // ink_defs = the filters for the worn edges and the paper. each full page needs them
-fn ink_defs(mut o: std.bytes.Bytes) {
-    o.push_str("<svg class=\"ink-defs\" width=\"0\" height=\"0\" aria-hidden=\"true\"><filter id=\"bs-ink\" x=\"-6%\" y=\"-6%\" width=\"112%\" height=\"112%\" color-interpolation-filters=\"sRGB\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.025 0.0325\" numOctaves=\"2\" seed=\"3\" result=\"n\"/><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"1.9\" xChannelSelector=\"R\" yChannelSelector=\"G\"/></filter><filter id=\"bs-stamp-ink\" x=\"-12%\" y=\"-25%\" width=\"124%\" height=\"150%\" color-interpolation-filters=\"sRGB\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.055 0.085\" numOctaves=\"2\" seed=\"7\" result=\"n\"/><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"3.4\" xChannelSelector=\"R\" yChannelSelector=\"G\"/></filter><filter id=\"bs-stamp-ink-2\" x=\"-12%\" y=\"-25%\" width=\"124%\" height=\"150%\" color-interpolation-filters=\"sRGB\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.055 0.085\" numOctaves=\"2\" seed=\"19\" result=\"n\"/><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"3.4\" xChannelSelector=\"R\" yChannelSelector=\"G\"/></filter><filter id=\"bs-stamp-ink-3\" x=\"-12%\" y=\"-25%\" width=\"124%\" height=\"150%\" color-interpolation-filters=\"sRGB\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.055 0.085\" numOctaves=\"2\" seed=\"31\" result=\"n\"/><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"3.4\" xChannelSelector=\"R\" yChannelSelector=\"G\"/></filter><filter id=\"bs-stamp-ink-4\" x=\"-12%\" y=\"-25%\" width=\"124%\" height=\"150%\" color-interpolation-filters=\"sRGB\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.055 0.085\" numOctaves=\"2\" seed=\"43\" result=\"n\"/><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"3.4\" xChannelSelector=\"R\" yChannelSelector=\"G\"/></filter></svg><div class=\"grain\" aria-hidden=\"true\"></div>")
+fn ink_defs() -> html.Html {
+    html"""
+        <svg class="ink-defs" width="0" height="0" aria-hidden="true">
+            <filter id="bs-ink" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+                <feTurbulence type="fractalNoise" baseFrequency="0.025 0.0325" numOctaves="2" seed="3" result="n"/>
+                <feDisplacementMap in="SourceGraphic" in2="n" scale="1.9" xChannelSelector="R" yChannelSelector="G"/>
+            </filter>
+            <filter id="bs-stamp-ink" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+                <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="n"/>
+                <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+            </filter>
+            <filter id="bs-stamp-ink-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+                <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="19" result="n"/>
+                <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+            </filter>
+            <filter id="bs-stamp-ink-3" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+                <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="31" result="n"/>
+                <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+            </filter>
+            <filter id="bs-stamp-ink-4" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+                <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="43" result="n"/>
+                <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+            </filter>
+        </svg>
+        <div class="grain" aria-hidden="true">
+        </div>
+        """
 }
 
-fn lockup(mut o: std.bytes.Bytes) {
-    o.push_str("<svg class=\"lockup-drop\" viewBox=\"354 297.48 316 450.54\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M494.75 307.36A20 20 0 0 1 529.25 307.36L648.24 510A158 158 0 1 1 375.76 510Z\"/></svg><svg viewBox=\"44 -1009 5385 1018\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M44 0V-1000H315Q424 -1000 474 -947Q524 -894 524 -772V-728Q524 -657 499 -614Q473 -570 422 -556Q489 -539 512 -476Q535 -414 535 -323Q535 -226 517 -153Q499 -81 451 -40Q403 0 315 0ZM240 -623H281Q308 -623 316 -645Q324 -666 324 -697V-797Q324 -845 282 -845H240ZM260 -176Q337 -176 337 -250V-375Q337 -418 325 -442Q312 -467 277 -467H240V-177Q252 -176 260 -176ZM601 0V-1000H801V-170H1007V0ZM1302 9Q1182 9 1119 -63Q1056 -136 1056 -273V-748Q1056 -876 1118 -943Q1181 -1009 1302 -1009Q1423 -1009 1486 -943Q1549 -876 1549 -748V-273Q1549 -136 1485 -63Q1422 9 1302 9ZM1304 -175Q1349 -175 1349 -263V-751Q1349 -825 1305 -825Q1255 -825 1255 -749V-262Q1255 -215 1266 -195Q1278 -175 1304 -175ZM1868 9Q1748 9 1685 -63Q1621 -136 1621 -273V-748Q1621 -876 1684 -943Q1747 -1009 1868 -1009Q1989 -1009 2052 -943Q2115 -876 2115 -748V-273Q2115 -136 2051 -63Q1988 9 1868 9ZM1870 -175Q1915 -175 1915 -263V-751Q1915 -825 1871 -825Q1821 -825 1821 -749V-262Q1821 -215 1832 -195Q1844 -175 1870 -175ZM2195 0V-1000H2470Q2578 -1000 2633 -940Q2687 -880 2687 -765V-297Q2687 -155 2638 -77Q2588 0 2463 0ZM2396 -177H2431Q2486 -177 2486 -230V-746Q2486 -796 2473 -810Q2459 -825 2419 -825H2396ZM3002 9Q2893 9 2827 -59Q2761 -126 2761 -248V-709Q2761 -854 2819 -932Q2876 -1009 3007 -1009Q3078 -1009 3133 -983Q3188 -957 3220 -905Q3252 -853 3252 -774V-601H3053V-749Q3053 -794 3042 -809Q3030 -825 3007 -825Q2979 -825 2969 -805Q2959 -785 2959 -751V-251Q2959 -209 2972 -192Q2984 -175 3007 -175Q3032 -175 3043 -196Q3053 -217 3053 -251V-431H3254V-241Q3254 -110 3188 -50Q3121 9 3002 9ZM3321 0V-1000H3521V-170H3726V0ZM4022 9Q3902 9 3839 -63Q3775 -136 3775 -273V-748Q3775 -876 3838 -943Q3901 -1009 4022 -1009Q4143 -1009 4206 -943Q4268 -876 4268 -748V-273Q4268 -136 4205 -63Q4142 9 4022 9ZM4023 -175Q4069 -175 4069 -263V-751Q4069 -825 4025 -825Q3975 -825 3975 -749V-262Q3975 -215 3986 -195Q3997 -175 4023 -175ZM4322 0 4418 -1000H4758L4852 0H4663L4649 -161H4529L4516 0ZM4543 -321H4634L4590 -829H4581ZM4914 0V-1000H5111V-599L5205 -1000H5406L5294 -542L5429 0H5222L5113 -484V0Z\"/></svg>")
+fn lockup() -> html.Html {
+    html"""
+        <svg class="lockup-drop" viewBox="354 297.48 316 450.54" fill="currentColor" aria-hidden="true">
+            <path d="M494.75 307.36A20 20 0 0 1 529.25 307.36L648.24 510A158 158 0 1 1 375.76 510Z"/>
+        </svg>
+        <svg viewBox="44 -1009 5385 1018" fill="currentColor" aria-hidden="true">
+            <path d="M44 0V-1000H315Q424 -1000 474 -947Q524 -894 524 -772V-728Q524 -657 499 -614Q473 -570 422 -556Q489 -539 512 -476Q535 -414 535 -323Q535 -226 517 -153Q499 -81 451 -40Q403 0 315 0ZM240 -623H281Q308 -623 316 -645Q324 -666 324 -697V-797Q324 -845 282 -845H240ZM260 -176Q337 -176 337 -250V-375Q337 -418 325 -442Q312 -467 277 -467H240V-177Q252 -176 260 -176ZM601 0V-1000H801V-170H1007V0ZM1302 9Q1182 9 1119 -63Q1056 -136 1056 -273V-748Q1056 -876 1118 -943Q1181 -1009 1302 -1009Q1423 -1009 1486 -943Q1549 -876 1549 -748V-273Q1549 -136 1485 -63Q1422 9 1302 9ZM1304 -175Q1349 -175 1349 -263V-751Q1349 -825 1305 -825Q1255 -825 1255 -749V-262Q1255 -215 1266 -195Q1278 -175 1304 -175ZM1868 9Q1748 9 1685 -63Q1621 -136 1621 -273V-748Q1621 -876 1684 -943Q1747 -1009 1868 -1009Q1989 -1009 2052 -943Q2115 -876 2115 -748V-273Q2115 -136 2051 -63Q1988 9 1868 9ZM1870 -175Q1915 -175 1915 -263V-751Q1915 -825 1871 -825Q1821 -825 1821 -749V-262Q1821 -215 1832 -195Q1844 -175 1870 -175ZM2195 0V-1000H2470Q2578 -1000 2633 -940Q2687 -880 2687 -765V-297Q2687 -155 2638 -77Q2588 0 2463 0ZM2396 -177H2431Q2486 -177 2486 -230V-746Q2486 -796 2473 -810Q2459 -825 2419 -825H2396ZM3002 9Q2893 9 2827 -59Q2761 -126 2761 -248V-709Q2761 -854 2819 -932Q2876 -1009 3007 -1009Q3078 -1009 3133 -983Q3188 -957 3220 -905Q3252 -853 3252 -774V-601H3053V-749Q3053 -794 3042 -809Q3030 -825 3007 -825Q2979 -825 2969 -805Q2959 -785 2959 -751V-251Q2959 -209 2972 -192Q2984 -175 3007 -175Q3032 -175 3043 -196Q3053 -217 3053 -251V-431H3254V-241Q3254 -110 3188 -50Q3121 9 3002 9ZM3321 0V-1000H3521V-170H3726V0ZM4022 9Q3902 9 3839 -63Q3775 -136 3775 -273V-748Q3775 -876 3838 -943Q3901 -1009 4022 -1009Q4143 -1009 4206 -943Q4268 -876 4268 -748V-273Q4268 -136 4205 -63Q4142 9 4022 9ZM4023 -175Q4069 -175 4069 -263V-751Q4069 -825 4025 -825Q3975 -825 3975 -749V-262Q3975 -215 3986 -195Q3997 -175 4023 -175ZM4322 0 4418 -1000H4758L4852 0H4663L4649 -161H4529L4516 0ZM4543 -321H4634L4590 -829H4581ZM4914 0V-1000H5111V-599L5205 -1000H5406L5294 -542L5429 0H5222L5113 -484V0Z"/>
+        </svg>
+        """
 }
 
-fn sound_button(mut o: std.bytes.Bytes) {
-    o.push_str("<button type=\"button\" class=\"sound jsOnly\" aria-label=\"Sound effects\" aria-pressed=\"true\"><svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.5 6.2h2.6L8.5 3.4v9.2L5.1 9.8H2.5z\"/><path class=\"off\" d=\"M11 6.2l3 3.6M14 6.2l-3 3.6\"/><path class=\"on\" d=\"M10.8 5.9a2.8 2.8 0 0 1 0 4.2M12.7 4.2a5.2 5.2 0 0 1 0 7.6\"/></svg></button>")
+fn sound_button() -> html.Html {
+    html"""
+        <button type="button" class="sound jsOnly" aria-label="Sound effects" aria-pressed="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 6.2h2.6L8.5 3.4v9.2L5.1 9.8H2.5z"/>
+                <path class="off" d="M11 6.2l3 3.6M14 6.2l-3 3.6"/>
+                <path class="on" d="M10.8 5.9a2.8 2.8 0 0 1 0 4.2M12.7 4.2a5.2 5.2 0 0 1 0 7.6"/>
+            </svg>
+        </button>
+        """
 }

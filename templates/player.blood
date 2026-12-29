@@ -1,0 +1,157 @@
+namespace templates
+
+// Playback = what the track page knows about the sound, next to the track
+pub struct Playback {
+    pub stream: sc.Stream = sc.Stream {},
+    pub transcoding: Option<sc.Transcoding> = .None,
+    // the reason why there is no sound
+    pub err: str = "",
+    pub autoplay: bool = false,
+    pub playlist: Option<sc.Playlist> = .None,
+    pub next_track: Option<sc.Track> = .None,
+    pub volume: str = "",
+    pub mode: str = "",
+}
+
+fn next_link(c: Option<sc.Track>, t: sc.Track, p: Option<sc.Playlist>, mode: str, volume: str) -> str {
+    let r = t.href()
+
+    if p is .Some(l) {
+        r.push("?playlist=${gostd.sub(l.href(), 1, l.href().len())}")
+        if mode != "" { r.push("&mode=$mode") }
+        r.push("&")
+    } else {
+        r.push("?")
+        if c is .Some(v) { r.push("prev=${v.id}&") }
+    }
+
+    r.push("autoplay=true")
+
+    if volume != "" { r.push("&volume=$volume") }
+
+    r
+}
+
+// Playback.next = the page of the track that comes after t, empty at the end
+fn Playback.next(p: Playback, t: sc.Track, volume: str = "") -> str {
+    if p.next_track is .Some(nt) { next_link(.Some(t.clone()), nt, p.playlist, p.mode, volume) } else { "" }
+}
+
+fn waveform(a: app.State, t: sc.Track) -> html.Html needs { http.Client } {
+    let path = t.waveform_path(a)
+    if path == "" { return html.Html.empty() }
+    html"""
+        <svg class="waveform" viewBox="0 0 200 100" preserveAspectRatio="none">
+            <defs><clipPath id="wf-p"><rect x="0" y="0" width="0" height="100"/></clipPath></defs>
+            <path d="$path" fill="none" stroke-width="0.6"/>
+        </svg>
+        """
+}
+
+fn audio(a: app.State, prefs: cfg.Preferences, t: sc.Track, p: Playback) -> html.Html needs { http.Client } {
+    if p.stream.url == "" { return html.Html.empty() }
+
+    // player.js reads the attributes that HTML does not know
+    let attrs = html.Attrs.new()
+        .set("src", p.stream.url)
+        .flag("controls")
+        .flag("autoplay", p.autoplay)
+        .set("player", prefs.player)
+        .flag("keepfocus", prefs.keep_player_focus)
+        .flag("waveform", prefs.waveform)
+    if p.next_track is .Some(_) { attrs = attrs.set("next", p.next(t)).set("volume", p.volume) }
+    if prefs.fully_preload_track { attrs = attrs.set("preload", "yes") }
+    if p.stream.license != "" { attrs = attrs.set("license", p.stream.license) }
+
+    let wave = if prefs.waveform {
+        html"""
+            <div class="waveform-wrapper jsOnly">
+                ${waveform(a, t)}
+                <div class="waveform-overlay">
+                    <div class="waveform-time waveform-start" data-time="0"></div>
+                    <div class="waveform-time waveform-end" data-time="${t.duration / 1000}"></div>
+                </div>
+            </div>
+            """
+    } else {
+        html.Html.empty()
+    }
+
+    html"""
+        <div id="track-wrapper">
+            <audio id="track" $attrs></audio>
+            $wave
+        </div>
+        """
+}
+
+fn drm_warning(prefs: cfg.Preferences) -> html.Html {
+    let hint = match prefs.player {
+        x if x == cfg.HLS_PLAYER || x == cfg.AUTO_PLAYER => html.when(!prefs.drm) {
+            html"<a href=\"/_/preferences\">You can enable DRM in preferences</a> and in your browser settings"
+        },
+        x if x == cfg.RESTREAM_PLAYER || x == cfg.PROGRESSIVE_PLAYER => html"<a href=\"/_/preferences\">You can enable Auto player and DRM in preferences</a>. You must also enable it in your browser settings",
+        _ => html.Html.empty(),
+    }
+    warning(html"Soundcloud is enforcing DRM on this track, so it may not be able to play. $hint")
+}
+
+fn track_player(a: app.State, prefs: cfg.Preferences, t: sc.Track, p: Playback) -> html.Html needs { http.Client } {
+    if prefs.player == cfg.NONE_PLAYER { return html.Html.empty() }
+    if p.err != "" { return warning(html"${p.err}") }
+
+    // the package allows no tags in a noscript, so the text has no variable parts
+    let no_js = html.when(prefs.player == cfg.HLS_PLAYER) {
+        let players = if a.cfg.restream { "Restream or Progressive" } else { "Progressive" }
+        html.Html.raw_trusted("<noscript>JavaScript is disabled! Audio playback may not work without it enabled. <a class=\"link\" href=\"/_/preferences\">You can enable $players player in the preferences. It works without JavaScript.</a></noscript>")
+    }
+    let preset = if p.transcoding is .Some(v) { v.soundcloak_preset.clone() } else { "" }
+
+    html"""
+        ${audio(a, prefs, t, p)}
+        <script async src="/_/static/player.js"></script>
+        $no_js
+        ${html.when(t.policy == sc.POLICY_SNIP) { warning(html"Only a 30-second snippet is available.") }}
+        ${html.when(t.media.has_drm()) { drm_warning(prefs) }}
+        ${html.when(prefs.show_audio) { html"<p class=\"audio-info\">Audio: $preset</p>" }}
+        """
+}
+
+// playback_info = the playlist and the next track, if the playback goes on after this track
+fn playback_info(t: sc.Track, p: Playback) -> html.Html {
+    let next = match p.next_track {
+        .Some(nt) => track_item(nt, true, p.next(t, p.volume)),
+        .None => return html.Html.empty(),
+    }
+
+    let (from, buttons) = match p.playlist {
+        .Some(l) => {
+            let (mode, text) = if p.mode != cfg.AUTOPLAY_RANDOM {
+                (cfg.AUTOPLAY_RANDOM, "Switch to random mode")
+            } else {
+                (cfg.AUTOPLAY_NORMAL, "Switch to normal mode")
+            }
+            let list = html"<h2>In playlist:</h2>${playlist_item(l, true)}"
+            let actions = html"""
+                <a href="${t.href()}" class="btn" onclick="event.preventDefault(); stoppb()">Stop playlist playback</a>
+                <a href="${next_link(.None, t, p.playlist, mode, p.volume)}" class="btn">$text</a>
+                """
+            (list, actions)
+        }
+        .None => (html.Html.empty(), html"""
+            <a href="${t.href()}?playRelated=false" class="btn" onclick="event.preventDefault(); stoppb()">Stop playback</a>
+            """),
+    }
+
+    html"""
+        <details open id="pbinfo">
+            <summary>Playback info</summary>
+            <div class="fold">
+                $from
+                <h2>Next track:</h2>
+                $next
+                <div class="actions">$buttons</div>
+            </div>
+        </details>
+        """
+}

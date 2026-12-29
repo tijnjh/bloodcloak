@@ -1,73 +1,109 @@
 namespace templates
 
-pub struct HeaderOptions {
+pub struct Page {
+    pub prefs: cfg.Preferences = cfg.Preferences {},
+    pub title: str = "",
     pub search_query: str = "",
     pub search_type: str = "",
+    // the tags of this page for the <head>
+    pub head: html.Html = html.Html.empty(),
+    pub content: html.Html = html.Html.empty(),
 }
 
-// base writes the full page around the head and the content
-pub fn base(mut o: std.bytes.Bytes, p: cfg.Preferences, title: str, content: std.bytes.Bytes, head: std.bytes.Bytes, options: HeaderOptions) {
-    o.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><meta name=\"theme-color\" content=\"#0a0a0a\"><link rel=\"preload\" as=\"font\" type=\"font/woff2\" href=\"/_/static/openmono-kinky-400.woff2\" crossorigin><link rel=\"preload\" as=\"font\" type=\"font/woff2\" href=\"/_/static/openmono-cond-500.woff2\" crossorigin><link rel=\"stylesheet\" href=\"/_/static/global.css\"><link rel=\"stylesheet\" href=\"/_/static/instance.css\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/_/static/favicon.svg\"><link rel=\"apple-touch-icon\" href=\"/_/static/apple-touch-icon.png\"><link rel=\"search\" type=\"application/opensearchdescription+xml\" title=\"bloodcloak\" href=\"/_/opensearch.xml\"><title>")
-    if title != "" {
-        gostd.html.push_escape(mut o, title)
-        o.push_str(" ~ ")
-    }
-    o.push_str("bloodcloak</title>")
-    o.push_bytes(head.view_of())
-    o.push_str("</head><body class=\"noJs\"><script>document.body.classList.remove('noJs')</script>")
-    ink_defs(mut o)
-    o.push_str("<header class=\"header\"><a href=\"/\" id=\"sc\" aria-label=\"bloodcloak\"><h1>")
-    lockup(mut o)
-    o.push_str("</h1></a><form class=\"header-search\" action=\"/search\"><input class=\"header-search-query\" id=\"q\" name=\"q\" type=\"text\" autocomplete=\"off\" autofill=\"off\" placeholder=\"Search...\" value=\"")
-    gostd.html.push_escape(mut o, options.search_query)
-    o.push_str("\">")
-    sel(mut o, "type", [
-        opt("any", "Anything", false),
-        opt("tracks", "Tracks", false),
-        opt("users", "Users", false),
-        opt("playlists", "Playlists", false),
-    ], options.search_type)
-    if p.search_suggestions {
-        o.push_str("<ul id=\"search-suggestions\" style=\"display:none\"></ul><script async src=\"/_/static/search.js\"></script>")
-    }
-    o.push_str("<button class=\"header-search-submit\" type=\"submit\">Search</button></form>")
-    sound_button(mut o)
-    o.push_str("</header>")
-    side_bar(mut o, title)
-    o.push_str("<main>")
-    o.push_bytes(content.view_of())
-    o.push_str("</main><script defer src=\"/_/static/ui.js\"></script></body></html>")
+pub fn page(p: Page) -> html.Html {
+    let title = if p.title == "" { "bloodcloak" } else { "${p.title} ~ bloodcloak" }
+
+    html"""
+        <!doctype html>
+        <html lang="en">
+        <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <meta name="theme-color" content="#0a0a0a">
+            <link rel="preload" as="font" type="font/woff2" href="/_/static/openmono-kinky-400.woff2" crossorigin>
+            <link rel="preload" as="font" type="font/woff2" href="/_/static/openmono-cond-500.woff2" crossorigin>
+            <link rel="stylesheet" href="/_/static/global.css">
+            <link rel="stylesheet" href="/_/static/instance.css">
+            <link rel="icon" type="image/svg+xml" href="/_/static/favicon.svg">
+            <link rel="apple-touch-icon" href="/_/static/apple-touch-icon.png">
+            <link rel="search" type="application/opensearchdescription+xml" title="bloodcloak" href="/_/opensearch.xml">
+            <title>$title</title>
+            ${p.head}
+        </head>
+        <body class="noJs">
+            <script>document.body.classList.remove('noJs')</script>
+            ${ink_defs()}
+            <header class="header">
+                <a href="/" id="sc" aria-label="bloodcloak"><h1>${lockup()}</h1></a>
+                ${search_form(p)}
+                ${sound_button()}
+            </header>
+            ${side_bar(p.title)}
+            <main>${p.content}</main>
+            <script defer src="/_/static/ui.js"></script>
+        </body>
+        </html>
+        """
 }
 
-pub fn main_page(mut o: std.bytes.Bytes, a: app.State) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<div class=\"home\"><div class=\"ink-field\" aria-hidden=\"true\"></div><p class=\"lead\">a <span class=\"stamp\">private</span> frontend for SoundCloud.<br><span class=\"stamp\">no account</span>, <span class=\"stamp\">no trackers</span>. works <span class=\"stamp\">without JavaScript</span>.</p>")
-    o.push_str("<p class=\"lead-2\">written in <a class=\"link\" href=\"https://blood-lang.org\">blood</a>, based on <a class=\"link\" href=\"$UPSTREAM\">soundcloak</a></p><ul class=\"index\">")
-    index_item(mut o, "/discover", "Discover Playlists")
-    index_item(mut o, "/charts", "Top Charts")
-    index_item(mut o, "/_/preferences", "Preferences")
-    if a.cfg.repo != "unknown" {
-        index_item(mut o, a.cfg.repo, "Source code")
-    } else {
-        index_item(mut o, UPSTREAM, "Original source")
+fn search_form(p: Page) -> html.Html {
+    let types = sel("type", [
+        opt("any", "Anything"),
+        opt("tracks", "Tracks"),
+        opt("users", "Users"),
+        opt("playlists", "Playlists"),
+    ], p.search_type)
+
+    let suggestions = html.when(p.prefs.search_suggestions) {
+        html"""
+            <ul id="search-suggestions" style="display:none"></ul>
+            <script async src="/_/static/search.js"></script>
+            """
     }
-    index_item(mut o, "/_/static/notice.txt", "Legal notice")
-    o.push_str("<li><p class=\"build\">Build <a class=\"link\"")
-    if a.cfg.commit_url != "unknown" {
-        o.push_str(" href=\"")
-        gostd.html.push_escape(mut o, a.cfg.commit_url)
-        o.push_str("\"")
-    }
-    o.push_str(">")
-    gostd.html.push_escape(mut o, a.cfg.commit)
-    o.push_str("</a></p></li></ul></div><script defer src=\"/_/static/ink.js\"></script>")
+
+    html"""
+        <form class="header-search" action="/search">
+            <input class="header-search-query" id="q" name="q" type="text" autocomplete="off" autofill="off" placeholder="Search..." value="${p.search_query}">
+            $types
+            $suggestions
+            <button class="header-search-submit" type="submit">Search</button>
+        </form>
+        """
 }
 
 const UPSTREAM: str = "https://git.maid.zone/stuff/soundcloak"
 
-fn index_item(mut o: std.bytes.Bytes, href: str, text: str) {
-    o.push_str("<li><a href=\"")
-    gostd.html.push_escape(mut o, href)
-    o.push_str("\"><span class=\"bar\"></span>")
-    gostd.html.push_escape(mut o, text)
-    o.push_str("</a></li>")
+pub fn main_page(a: app.State) -> html.Html {
+    let source = if a.cfg.repo != "unknown" {
+        index_item(a.cfg.repo, "Source code")
+    } else {
+        index_item(UPSTREAM, "Original source")
+    }
+    let commit_url = html.attr_if("href", a.cfg.commit_url, a.cfg.commit_url != "unknown")
+
+    html"""
+        <div class="home">
+            <div class="ink-field" aria-hidden="true"></div>
+            <p class="lead">
+                a <span class="stamp">private</span> frontend for SoundCloud.<br>
+                <span class="stamp">no account</span>, <span class="stamp">no trackers</span>. works <span class="stamp">without JavaScript</span>.
+            </p>
+            <p class="lead-2">written in <a class="link" href="https://blood-lang.org">blood</a>, based on <a class="link" href="$UPSTREAM">soundcloak</a></p>
+            <ul class="index">
+                ${index_item("/discover", "Discover Playlists")}
+                ${index_item("/charts", "Top Charts")}
+                ${index_item("/_/preferences", "Preferences")}
+                $source
+                ${index_item("/_/static/notice.txt", "Legal notice")}
+                <li><p class="build">Build <a class="link" $commit_url>${a.cfg.commit}</a></p></li>
+            </ul>
+        </div>
+        <script defer src="/_/static/ink.js"></script>
+        """
+}
+
+fn index_item(href: str, text: str) -> html.Html {
+    html"""
+        <li><a href="$href"><span class="bar"></span>$text</a></li>
+        """
 }

@@ -210,7 +210,7 @@ html[data-playing] .lockup-drop { animation: beat 1.1s var(--press) infinite; }
 
 .side { position: sticky; z-index: 11; top: var(--top); grid-area: 2 / 1; display: flex; flex-direction: column; height: calc(100vh - var(--top) - var(--gap) - var(--bar)); height: calc(100dvh - var(--top) - var(--gap) - var(--bar)); padding: 8px; overflow: auto; border-radius: 6px; background: var(--secondary); view-transition-name: side; }
 .side-link { display: flex; align-items: center; gap: 16px; min-height: 48px; padding: 0 12px; border-radius: 4px; color: var(--text-2); transition: color 0.15s ease, background-color 0.15s ease; }
-.side-link svg { flex: none; width: 24px; height: 24px; }
+.side-link svg { flex: none; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 .side-link:is(:hover, :focus-visible) { color: #fff; }
 .side-link[aria-current] { color: #fff; background: var(--tile); }
 .side-link[aria-current] svg { color: var(--accent-bright); }
@@ -380,6 +380,7 @@ a.listing:active { background: #34312e; }
 .tracks > .listing > img { width: 40px; height: 40px; }
 .cols { display: flex; gap: 12px; height: 32px; margin: 0 12px 8px; align-items: center; border-bottom: 1px solid var(--rule); font-size: 12px; color: var(--text-2); }
 .cols > span:not(.plays, .time) { flex: 1; }
+.numbered { counter-reset: n var(--before); }
 .numbered > .cols > span:first-child, .numbered > .listing::before { flex: none; width: 3ch; text-align: right; }
 .numbered > .listing::before { counter-increment: n; content: counter(n); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .numbered > .listing:is(:hover, :focus-visible)::before { color: var(--accent-bright); }

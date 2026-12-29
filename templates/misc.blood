@@ -1,112 +1,80 @@
 namespace templates
 
-pub fn description(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, text: str, injected: Vec<sc.Link>) needs { http.Client } fails { gostd.Err } {
-    if text != "" || !injected.is_empty() {
-        o.push_str("<details open><summary>Description</summary><div class=\"fold description\"><p>")
-        if text != "" {
-            if prefs.parse_descriptions {
-                o.push_str(textparsing.format(a.links, text)?)
-            } else {
-                gostd.html.push_escape(mut o, text)
-                o.push_str(" ")
-            }
-        }
-        if !injected.is_empty() {
-            user_links(mut o, a, injected)?
-        }
-        o.push_str("</p></div></details>")
-    }
-}
-
-// bytes is a text without markup
-pub fn bytes(mut o: std.bytes.Bytes, b: str) { gostd.html.push_escape(mut o, b) }
-
-// the children come between alert_open and alert_close
-pub fn alert_open(mut o: std.bytes.Bytes, a: app.State, variant: str) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<div class=\"alert ")
-    gostd.html.push_escape(mut o, variant)
-    o.push_str("\">")
-    info_icon(mut o)
-    o.push_str("<p>")
-}
-
-pub fn alert_close(mut o: std.bytes.Bytes) { o.push_str("</p></div>") }
-
-pub fn user_playlist_track_item(mut o: std.bytes.Bytes, a: app.State, pl: sc.UserPlaylistTrack) needs { http.Client } fails { gostd.Err } {
-    o.push_str(if pl.kind == "user" { "<a class=\"listing user\" href=\"" } else { "<a class=\"listing\" href=\"" })
-    gostd.html.push_escape(mut o, pl.href())
-    o.push_str("\">")
-    let img = pl.artwork.clone()
-    if pl.kind == "user" {
-        img = pl.avatar.clone()
-    }
-    if img == "" {
-        img = "/_/static/placeholder.jpg"
-    }
-    o.push_str("<img loading=\"lazy\" fetchpriority=\"low\" src=\"")
-    push_url(mut o, img)
-    o.push_str("\"><div class=\"meta\">")
-    if pl.kind == "user" {
-        o.push_str("<h3>")
-        gostd.html.push_escape(mut o, pl.username)
-        o.push_str("</h3>")
-        if pl.full_name != "" {
-            o.push_str("<p>")
-            gostd.html.push_escape(mut o, pl.full_name)
-            o.push_str("</p>")
-        }
+// rich_text = a text from SoundCloud, with links if the preferences ask for them
+fn rich_text(a: app.State, prefs: cfg.Preferences, text: str) -> html.Html fails { gostd.Err } {
+    if prefs.parse_descriptions {
+        // textparsing escapes the text
+        html.Html.raw_trusted(textparsing.format(a.links, text)?)
     } else {
-        o.push_str("<h3>")
-        gostd.html.push_escape(mut o, pl.title)
-        o.push_str("</h3>")
-        if pl.kind == "track" {
-            o.push_str("<span>")
-            gostd.html.push_escape(mut o, pl.author_username)
-            o.push_str("</span>")
-        } else {
-            o.push_str("<p>")
-            o.push_str("${pl.tracks_count()}")
-            o.push_str(" tracks</p>")
-        }
-    }
-    o.push_str("</div></a>")
-}
-
-pub fn search(mut o: std.bytes.Bytes, a: app.State, p: sc.Paginated<sc.UserPlaylistTrack>, prefs: cfg.Preferences, content: str) needs { http.Client } fails { gostd.Err } {
-    o.push_str("<p class=\"count\">Found ")
-    o.push_str("${p.total}")
-    o.push_str(" results</p>")
-    if p.collection.is_empty() && p.total != 0 {
-        o.push_str("<p>no more results</p>")
-    } else {
-        o.push_str("<div class=\"rows\">")
-        for u in p.collection {
-            user_playlist_track_item(mut o, a, u)?
-        }
-        o.push_str("</div>")
-        if p.next_href != "" && p.collection.len().to_i64() != p.total {
-            o.push_str("<a class=\"btn\" href=\"")
-            gostd.html.push_escape(mut o, "?type=any&pagination=")
-            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 8)?))
-            o.push_str("\" rel=\"noreferrer\">more results</a>")
-        }
+        html"$text"
     }
 }
 
-// the content comes between modal_open and modal_close
-pub fn modal_open(mut o: std.bytes.Bytes, a: app.State, modal_id: str) needs { http.Client } fails { gostd.Err } {
-    let id = "modal-$modal_id-open"
-    o.push_str("<div><input id=\"")
-    gostd.html.push_escape(mut o, id)
-    o.push_str("\" name=\"")
-    gostd.html.push_escape(mut o, id)
-    o.push_str("\" class=\"modal-cond\" type=\"checkbox\"><div class=\"modal\"><label class=\"modal-backdrop\" for=\"")
-    gostd.html.push_escape(mut o, id)
-    o.push_str("\"></label><div class=\"modal-content-wrapper\"><label class=\"modal-close\" for=\"")
-    gostd.html.push_escape(mut o, id)
-    o.push_str("\">")
-    close_icon(mut o)
-    o.push_str("</label><div class=\"modal-content\">")
+fn description(a: app.State, prefs: cfg.Preferences, text: str, links: Vec<sc.Link> = []) -> html.Html fails { gostd.Err } {
+    if text == "" && links.is_empty() { return html.Html.empty() }
+
+    // the text keeps its white space, so there can be none around it
+    let body = rich_text(a, prefs, text)?
+    html"""
+        <details open>
+            <summary>Description</summary>
+            <div class="fold description"><p>$body</p>${html.each(links) { l => user_link(l) }}</div>
+        </details>
+        """
 }
 
-pub fn modal_close(mut o: std.bytes.Bytes) { o.push_str("</div></div></div></div>") }
+fn user_link(link: sc.Link) -> html.Html {
+    if link.url == "" { return html.Html.empty() }
+    if link.url.starts_with("/") { return html"<p><a class=\"link\" href=\"${link.url}\">- ${link.title}</a></p>" }
+    html"<p><a class=\"link\" href=\"${link.url}\" referrerpolicy=\"no-referrer\" rel=\"external nofollow noopener noreferrer\" target=\"_blank\">- ${link.title}</a></p>"
+}
+
+fn warning(text: html.Html) -> html.Html {
+    html"""
+        <div class="alert warning">
+            ${info_icon()}
+            <p>$text</p>
+        </div>
+        """
+}
+
+fn modal(id: str, content: html.Html) -> html.Html {
+    let name = "modal-$id-open"
+    html"""
+        <div>
+            <input id="$name" name="$name" class="modal-cond" type="checkbox">
+            <div class="modal">
+                <label class="modal-backdrop" for="$name"></label>
+                <div class="modal-content-wrapper">
+                    <label class="modal-close" for="$name">${close_icon()}</label>
+                    <div class="modal-content">$content</div>
+                </div>
+            </div>
+        </div>
+        """
+}
+
+// social_tags = the tags for the previews in other apps, and the icon of the page
+fn social_tags(site: str, title: str, about: str, image: str) -> html.Html {
+    html"""
+        <meta name="og:site_name" content="$site">
+        <meta name="og:title" content="$title">
+        <meta name="og:description" content="$about">
+        <meta name="og:image" content="$image">
+        <link rel="icon" type="image/x-icon" href="$image">
+        """
+}
+
+// feed_description = the text of a track in the RSS feed
+pub fn feed_description(a: app.State, prefs: cfg.Preferences, t: sc.Track, artwork: str, href: str) -> html.Html fails { gostd.Err } {
+    let image = html.when(artwork != "") { html"<img src=\"$artwork\" width=\"300px\">" }
+    let text = rich_text(a, prefs, t.description)?
+    html"$image<h1><a href=\"$href\">${t.title}</a></h1><p style=\"white-space: pre-wrap;\">$text</p>"
+}
+
+// path_unescape gives the error in the form of templ, with the position in tags.templ
+fn path_unescape(s: str, line: u32, col: u32) -> str fails { gostd.Err } {
+    try { gostd.url.path_unescape(s)? } catch {
+        gostd.url.Error { msg } => fail gostd.err("templates/tags.templ: error at line $line, col $col: $msg"),
+    }
+}

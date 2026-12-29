@@ -41,9 +41,11 @@ to deploy your own copy, change `routes` in `wrangler.jsonc` and `REPO` in the `
 |---|---|
 | `main.blood` | `main.go` |
 | `lib/{api,cfg,instances,misc,preferences,proxy_images,proxy_streams,restream,sc,textparsing}` | the Go package with the same name |
-| `templates` | the templ files |
+| `templates` | the templ files, written with the `html` package of blood: `html"..."` escapes each value for its place in the page |
 | `static` | the stylesheet, scripts and fonts. `player.js`, `search.js` and `comments.js` are from upstream with small changes |
-| `templates/layout.blood` | the side bar, the page heads, the track lists and the player bar |
+| `templates/layout.blood` | the side bar, the page heads and the player bar |
+| `templates/lists.blood` | the lists of tracks, playlists and users |
+| `templates/templates_tests.blood` | makes each page with hostile texts. a malformed template gives an empty page without an error, so add new templates there |
 | `templates/brand.blood` | the logo, the ink filters and the sound button |
 | `worker`, `Dockerfile`, `wrangler.jsonc` | the Cloudflare deploy |
 | `lib/app` | the values that are global variables in Go |
@@ -56,6 +58,7 @@ to deploy your own copy, change `routes` in `wrangler.jsonc` and `REPO` in the `
 - the main page has a short introduction above the links
 - the layout and the measures are close to those of Spotify: a side bar, 56px track rows with plays and duration, cards for playlists and users, and a player bar that stays at the bottom
 - a playlist has a play button, and the player bar has a button for the next track
+- a page that fails gives only the error page. the original sends the first part of the failed page before it
 - buttons make a soft click, but not while a track plays. the speaker button at the top right stops it
 - if the build has no repository, error pages tell people to report to the operator, not to the soundcloak authors
 - `SpoofTLS` and `DialDualStack` have no effect: blood sends its own TLS hello, not the one of Firefox
