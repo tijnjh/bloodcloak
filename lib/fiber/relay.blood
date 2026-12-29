@@ -1,0 +1,59 @@
+namespace fiber
+
+// take_head copies the status and the headers of an upstream response
+fn Ctx.take_head(mut c: Ctx, status: u32, headers: Vec<(str, str)>) {
+    let close = c.res.close
+    c.res.reset()
+    c.res.close = close
+    c.res.status = status
+    for (n, v) in headers {
+        match n {
+            "Content-Type" => c.res.content_type = v.clone(),
+            "Content-Encoding" => c.res.content_encoding = v.clone(),
+            "Server" => c.res.server = v.clone(),
+            "Set-Cookie" => c.res.cookies.push(v.clone()),
+            "Content-Length" => (),
+            "Transfer-Encoding" => (),
+            "Date" => (),
+            "Connection" => {
+                if std.text.eq_ignore_ascii_case(v, "close") { c.res.close = true } else { c.res.headers.push(Header { name: n.clone(), value: v.clone() }) }
+            }
+            _ => c.res.headers.push(Header { name: n.clone(), value: v.clone() }),
+        }
+    }
+}
+
+// buffer = Do(req, c.Response()) with a client that reads the full body
+pub fn Ctx.buffer(mut c: Ctx, req: fasthttp.Request) needs { http.Client } fails { gostd.Err } {
+    let r = try { fasthttp.do_with_retry(req)? } catch { gostd.Err { msg, detailed } => {
+        c.res.reset()
+        fail gostd.Err { msg, detailed }
+    } }
+    c.take_head(r.status, r.headers)
+    c.res.body.push_bytes(r.body)
+}
+
+// relay = Do(req, c.Response()) with a streaming client. disposition "" adds no header
+pub fn Ctx.relay(mut c: Ctx, req: fasthttp.Request, disposition: str) needs { http.Client, std.sys.Net, std.sys.Clock } fails { gostd.Err } {
+    let up = try { fasthttp.open(req)? } catch { gostd.Err { msg, detailed } => {
+        c.res.reset()
+        if disposition != "" { c.res.set("Content-Disposition", disposition) }
+        fail gostd.Err { msg, detailed }
+    } }
+    c.take_head(up.status, up.headers)
+    if disposition != "" { c.res.set("Content-Disposition", disposition) }
+    let length = (try up.header("Content-Length").parse_u64()).ok()
+    if up.status == 204 || up.status == 304 { length = .Some(0) }
+    try {
+        let out = c.start_stream(length)?
+        c.pump(mut up, out)?
+        out.finish()?
+    } catch { _ => c.res.close = true }
+    up.close()
+}
+
+// pump copies the body. the head is on the wire already, so an error can only close the connection
+pub fn Ctx.pump(c: Ctx, mut up: fasthttp.Opened, out: Stream) needs { http.Client, std.sys.Net } fails { gostd.Err, std.sys.IoError } {
+    if c.is_head() { return }
+    while up.read()? is .Some(d) { out.write(d)? }
+}

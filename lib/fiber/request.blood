@@ -1,0 +1,129 @@
+namespace fiber
+
+// request parser with the limits of the original configuration
+
+const MAX_HEAD: u64 = 8192
+const MAX_BODY: u64 = 4 * 1024 * 1024
+
+pub enum Parsed {
+    // wait for more bytes. expect: the client waits for "100 Continue"
+    More { expect: bool }
+    // consumed bytes and the request
+    Done { used: u64, req: Request }
+    // answer with this status and text, then close
+    Refuse { status: u32, text: str }
+}
+
+fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(std.bytes.trim_ascii(b)) }
+
+fn bad() -> Parsed { .Refuse { status: 400, text: "Error when parsing request" } }
+
+pub fn parse_request(buf: [u8]) -> Parsed {
+    // empty lines before a request are allowed
+    let start: u64 = 0
+    while start < buf.len() && (buf[start] == '\r' || buf[start] == '\n') { start += 1 }
+    let b = buf[start..buf.len()]
+    let .Some(head_len) = fasthttp.index_bytes(b, "\r\n\r\n", 0) else {
+        if b.len() > MAX_HEAD { return .Refuse { status: 431, text: "Too big request header" } }
+        return .More { expect: false }
+    }
+    if head_len > MAX_HEAD { return .Refuse { status: 431, text: "Too big request header" } }
+
+    let r = Request {}
+    let line_end = fasthttp.index_bytes(b, "\r\n", 0) ?? head_len
+    let line = b[0..line_end]
+    let .Some(s1) = fasthttp.index_byte(line, ' ', 0) else { return bad() }
+    let .Some(s2) = std.bytes.rfind_byte(line, ' ') else { return bad() }
+    if s2 <= s1 { return bad() }
+    r.method = std.text.from_utf8_lossy(line[0..s1])
+    let target = line[s1 + 1..s2].to_vec()
+    let proto = line[s2 + 1..line.len()]
+    let http11 = std.bytes.eq(proto, b"HTTP/1.1")
+    if !http11 && !std.bytes.eq(proto, b"HTTP/1.0") { return bad() }
+
+    let at = line_end + 2
+    let length: u64 = 0
+    let chunked = false
+    let expect = false
+    let host = ""
+    let conn = ""
+    while at < head_len {
+        let end = fasthttp.index_bytes(b, "\r\n", at) ?? head_len
+        let l = b[at..end]
+        at = end + 2
+        let .Some(colon) = fasthttp.index_byte(l, ':', 0) else { return bad() }
+        let name = std.text.from_utf8_lossy(l[0..colon])
+        let value = text_of(l[colon + 1..l.len()])
+        if std.text.eq_ignore_ascii_case(name, "Content-Length") {
+            length = value.parse_u64() ?? MAX_BODY + 1
+        } else if std.text.eq_ignore_ascii_case(name, "Transfer-Encoding") {
+            chunked = gostd.lower(value).contains("chunked")
+        } else if std.text.eq_ignore_ascii_case(name, "Host") {
+            host = value.clone()
+        } else if std.text.eq_ignore_ascii_case(name, "Connection") {
+            conn = gostd.lower(value)
+        } else if std.text.eq_ignore_ascii_case(name, "Expect") {
+            expect = gostd.lower(value) == "100-continue"
+        }
+        r.headers.push(Header { name, value })
+    }
+    r.close = conn.contains("close") || (!http11 && !conn.contains("keep-alive"))
+
+    let body_at = head_len + 4
+    let used = body_at
+    if chunked {
+        match read_chunks(b, body_at) {
+            .More(_) => return .More { expect },
+            .Bad => return bad(),
+            .Big => return .Refuse { status: 413, text: "Request Entity Too Large" },
+            .Done { end, data } => {
+                r.body = data.clone()
+                used = end
+            }
+        }
+    } else if length > 0 {
+        if length > MAX_BODY { return .Refuse { status: 413, text: "Request Entity Too Large" } }
+        if b.len() < body_at + length { return .More { expect } }
+        r.body = b[body_at..body_at + length].to_vec()
+        used = body_at + length
+    }
+
+    r.uri = try { fasthttp.URI.parse_host(host, target)? } catch { fasthttp.InvalidUri { .. } => return bad() }
+    .Done { used: start + used, req: r }
+}
+
+enum Chunks {
+    More(bool)
+    Bad
+    Big
+    Done { end: u64, data: Vec<u8> }
+}
+
+fn read_chunks(b: [u8], from: u64) -> Chunks {
+    let at = from
+    let out = std.bytes.Bytes.new()
+    loop {
+        let .Some(nl) = fasthttp.index_bytes(b, "\r\n", at) else { return .More(true) }
+        let n: u64 = 0
+        let i = at
+        while i < nl && fasthttp.hex2int(b[i]) is .Some(d) {
+            n = n * 16 + d.to_u64()
+            if n > MAX_BODY { return .Big }
+            i += 1
+        }
+        if i == at { return .Bad }
+        at = nl + 2
+        if n == 0 {
+            // trailers end with an empty line
+            loop {
+                let .Some(e) = fasthttp.index_bytes(b, "\r\n", at) else { return .More(true) }
+                if e == at { return .Done { end: at + 2, data: out.into_vec() } }
+                at = e + 2
+            }
+        }
+        if out.len() + n > MAX_BODY { return .Big }
+        if b.len() < at + n + 2 { return .More(true) }
+        out.push_bytes(b[at..at + n])
+        at += n + 2
+    }
+}

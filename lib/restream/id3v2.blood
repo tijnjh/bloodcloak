@@ -1,0 +1,52 @@
+namespace restream.id3v2
+
+// the part of bogem/id3v2 that soundcloak uses: ID3v2.4 with UTF-8 text
+
+pub struct Tag { frames: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+fn push_synchsafe(mut o: std.bytes.Bytes, n: u64) {
+    o.push_byte((n / 2_097_152 % 128).to_u8())
+    o.push_byte((n / 16_384 % 128).to_u8())
+    o.push_byte((n / 128 % 128).to_u8())
+    o.push_byte((n % 128).to_u8())
+}
+
+fn Tag.head(mut t: Tag, id: str, size: u64) {
+    t.frames.push_str(id)
+    push_synchsafe(mut t.frames, size)
+    t.frames.push_byte(0)
+    t.frames.push_byte(0)
+}
+
+fn Tag.text(mut t: Tag, id: str, s: str) {
+    t.head(id, s.len() + 2)
+    t.frames.push_byte(3)
+    t.frames.push_str(s)
+    t.frames.push_byte(0)
+}
+
+pub fn Tag.set_artist(mut t: Tag, s: str) { t.text("TPE1", s) }
+pub fn Tag.set_genre(mut t: Tag, s: str) { t.text("TCON", s) }
+pub fn Tag.set_title(mut t: Tag, s: str) { t.text("TIT2", s) }
+
+// add_front_cover = AddAttachedPicture with PTFrontCover
+pub fn Tag.add_front_cover(mut t: Tag, mime: str, picture: [u8]) {
+    t.head("APIC", mime.len() + picture.len() + 4)
+    t.frames.push_byte(3)
+    t.frames.push_str(mime)
+    t.frames.push_byte(0)
+    t.frames.push_byte(3)
+    t.frames.push_byte(0)
+    t.frames.push_bytes(picture)
+}
+
+pub fn Tag.bytes(t: Tag) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.with_capacity(t.frames.len() + 10)
+    o.push_str("ID3")
+    o.push_byte(4)
+    o.push_byte(0)
+    o.push_byte(0)
+    push_synchsafe(mut o, t.frames.len())
+    o.push_bytes(t.frames.view_of())
+    o
+}

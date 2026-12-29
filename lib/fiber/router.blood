@@ -1,0 +1,122 @@
+namespace fiber
+
+// the router of fiber v3 with its default settings: case-insensitive, a trailing slash is ignored
+
+pub struct Route {
+    // "GET", "POST" or "USE"
+    pub method: str,
+    pub pattern: str,
+}
+
+pub struct Router { pub routes: Vec<Route> = [] }
+
+pub fn Router.get(mut r: Router, pattern: str) { r.routes.push(Route { method: "GET", pattern: pattern.clone() }) }
+pub fn Router.post(mut r: Router, pattern: str) { r.routes.push(Route { method: "POST", pattern: pattern.clone() }) }
+pub fn Router.use_all(mut r: Router, pattern: str) { r.routes.push(Route { method: "USE", pattern: pattern.clone() }) }
+
+pub enum Found {
+    // key is the method and the pattern, for example "GET /:user"
+    Route { key: str, params: Vec<Header> }
+    // the Allow header
+    WrongMethod { allow: str }
+    NotFound
+}
+
+fn trim_slash(p: str) -> str {
+    let n = p.len()
+    while n > 1 && p.byte(n - 1) == '/' { n -= 1 }
+    gostd.sub(p, 0, n)
+}
+
+// clean_path resolves dot segments of the raw path, but keeps double slashes
+pub fn clean_path(raw: str) -> str {
+    if raw == "" { return "/" }
+    // only an escaped unreserved byte is decoded for the check
+    let probe = raw.replace("%2e", ".").replace("%2E", ".")
+    if !probe.contains("/.") { return raw.clone() }
+    let out: Vec<str> = []
+    let parts = probe.split("/")
+    let n = parts.len()
+    for i in 0..n {
+        let p = parts[i].clone()
+        if p == "." {
+            if i + 1 == n { out.push("") }
+        } else if p == ".." {
+            if out.len() > 1 { let _ = try out.pop() }
+            if i + 1 == n { out.push("") }
+        } else {
+            out.push(move p)
+        }
+    }
+    let r = std.text.join(out, "/")
+    if r == "" { "/" } else { r }
+}
+
+fn match_route(pattern: str, detect: str, orig: str) -> Option<Vec<Header>> {
+    let params: Vec<Header> = []
+    let ps = pattern.split("/")
+    let ds = detect.split("/")
+    let os = orig.split("/")
+    let i: u64 = 1
+    while i < ps.len() {
+        let p: view str = ps[i]
+        if p == "*" {
+            let rest = ""
+            for k in i..os.len() {
+                if k > i { rest.push("/") }
+                rest.push(os[k])
+            }
+            params.push(Header { name: "*", value: rest })
+            return .Some(params)
+        }
+        if i >= ds.len() { return .None }
+        if p.starts_with(":") {
+            if os[i] == "" { return .None }
+            params.push(Header { name: gostd.sub(p, 1, p.len()), value: os[i].clone() })
+        } else if p != ds[i] {
+            return .None
+        }
+        i += 1
+    }
+    if ds.len() != ps.len() { return .None }
+    .Some(params)
+}
+
+fn match_use(pattern: str, detect: str) -> bool {
+    let p = trim_slash(pattern)
+    detect == p || detect.starts_with("$p/")
+}
+
+pub fn Router.find(r: Router, method: str, path: str) -> Found {
+    let orig = trim_slash(path)
+    let detect = gostd.lower(orig)
+    let want = if method == "HEAD" { "GET" } else { method.clone() }
+    let get = false
+    let post = false
+    for t in r.routes {
+        if t.method == "USE" {
+            if match_use(gostd.lower(t.pattern), detect) { return .Route { key: "${t.method} ${t.pattern}", params: [] } }
+            continue
+        }
+        // the other methods only matter for the Allow header
+        if t.method != want && ((t.method == "GET" && get) || (t.method == "POST" && post)) { continue }
+        if match_route(lower_pattern(t.pattern), detect, orig) is .Some(ps) {
+            if t.method == want { return .Route { key: "${t.method} ${t.pattern}", params: ps.clone() } }
+            if t.method == "GET" { get = true } else { post = true }
+        }
+    }
+    if get && post { return .WrongMethod { allow: "GET, HEAD, POST" } }
+    if get { return .WrongMethod { allow: "GET, HEAD" } }
+    if post { return .WrongMethod { allow: "POST" } }
+    .NotFound
+}
+
+// lower_pattern keeps the names of the parameters
+fn lower_pattern(p: str) -> str {
+    if p.contains(":") { p.clone() } else { gostd.lower(p) }
+}
+
+pub fn known_method(m: str) -> bool {
+    m == "GET" || m == "HEAD" || m == "POST" || m == "PUT" || m == "DELETE" || m == "CONNECT"
+        || m == "OPTIONS" || m == "TRACE" || m == "PATCH" || m == "QUERY"
+}

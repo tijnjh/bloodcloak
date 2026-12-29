@@ -1,0 +1,62 @@
+namespace gostd.html
+
+// replica of the html package
+
+// push_escape = html.EscapeString, also the escape function of templ and fasthttp
+pub fn push_escape(mut o: std.bytes.Bytes, s: str) {
+    let from: u64 = 0
+    let n = s.len()
+    for i in 0..n {
+        let c = s.byte(i)
+        if c != '&' && c != '\'' && c != '<' && c != '>' && c != '"' { continue }
+        if i > from { o.push_str_range(s, from, i - from) }
+        from = i + 1
+        match c {
+            '&' => o.push_str("&amp;"),
+            '\'' => o.push_str("&#39;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            _ => o.push_str("&#34;"),
+        }
+    }
+    if n > from { o.push_str_range(s, from, n - from) }
+}
+
+pub fn escape_string(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len() + 16)
+    push_escape(mut o, s)
+    o.to_str() ?? ""
+}
+
+// unescape_string = html.UnescapeString for text that came from escape_string.
+// the semicolon is optional, because the link regex stops before it
+pub fn unescape_string(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let o = std.text.Builder.new()
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == '&' {
+            let hit: Option<(u64, u64)> = .None
+            let names: [view str; 5] = ["&amp", "&lt", "&gt", "&#34", "&#39"]
+            for k in 0u64..5 {
+                if s.matches_at(i, names[k]) {
+                    hit = .Some((names[k].len(), k))
+                    break
+                }
+            }
+            if hit is .Some(h) {
+                let texts: [view str; 5] = ["&", "<", ">", "\"", "'"]
+                o.push_str(texts[h.1])
+                i += h.0
+                if i < n && s.byte(i) == ';' { i += 1 }
+                continue
+            }
+        }
+        let end = i + 1
+        while end < n && s.byte(end) != '&' { end += 1 }
+        o.push_str_range(s, i, end - i)
+        i = end
+    }
+    o.finish()
+}

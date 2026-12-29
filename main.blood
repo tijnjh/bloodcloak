@@ -1,0 +1,928 @@
+namespace bloodcloak
+
+// port of soundcloak, https://git.maid.zone/stuff/soundcloak (AGPL-3.0)
+
+fn boolean(b: bool) -> str { if b { "Enabled" } else { "Disabled" } }
+
+enum Part {
+    // the body is not a page of render
+    Other
+    // the template writes straight to the body
+    Direct
+    Head
+    Content
+    Done
+}
+
+// View is the page that a handler makes. templ renders a page as a stream, so after an error
+// the first full 4096 byte blocks of the page stay in the body
+struct View {
+    part: Part = .Other,
+    prefs: cfg.Preferences = cfg.Preferences {},
+    title: str = "",
+    options: templates.HeaderOptions = templates.HeaderOptions {},
+    head: std.bytes.Bytes = std.bytes.Bytes.new(),
+    content: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+// begin: the handler now writes v.head
+fn View.begin(mut v: View, mut c: fiber.Ctx, prefs: cfg.Preferences, title: str) {
+    c.res.content_type = "text/html"
+    v.prefs = prefs.clone()
+    v.title = title.clone()
+    v.part = .Head
+}
+
+// body: the handler now writes v.content
+fn View.body(mut v: View) { v.part = .Content }
+
+fn View.finish(mut v: View, mut c: fiber.Ctx) {
+    if v.part is .Head || v.part is .Content {
+        templates.base(mut c.res.body, v.prefs, v.title, v.content, v.head, v.options)
+        v.part = .Done
+    }
+}
+
+// abort keeps the part of a failed page that templ already wrote
+fn View.abort(mut v: View, mut c: fiber.Ctx) {
+    let mark = "\u{1}cut\u{1}"
+    let o = std.bytes.Bytes.new()
+    match v.part {
+        .Other => return,
+        .Done => return,
+        .Direct => o.push_bytes(c.res.body.view_of()),
+        .Head => {
+            v.head.push_str(mark)
+            templates.base(mut o, v.prefs, v.title, v.content, v.head, v.options)
+        }
+        .Content => {
+            v.content.push_str(mark)
+            templates.base(mut o, v.prefs, v.title, v.content, v.head, v.options)
+        }
+    }
+    let n = fasthttp.index_bytes(o.view_of(), mark, 0) ?? o.len()
+    let keep = o.view_of()[0..n / 4096 * 4096].to_vec()
+    c.res.body.clear()
+    c.res.body.push_bytes(keep)
+}
+
+fn error_handler(a: app.State, mut c: fiber.Ctx, err: gostd.Err) needs { http.Client } {
+    let title = "Unknown Error"
+    let description = err.msg.clone()
+    let retry = true
+    let report = true
+    match err.detailed {
+        .Some(429) | .Some(403) => {
+            title = "Ratelimited"
+            description = "This instance is rate-limited by SoundCloud."
+            report = false
+            c.res.status = err.detailed ?? 429
+        }
+        .Some(404) => {
+            title = "Not Found"
+            description = "There is nothing behind this link."
+            retry = false
+            report = false
+            c.res.status = 404
+        }
+        _ => (),
+    }
+    let content = std.bytes.Bytes.new()
+    templates.error_page(mut content, a, title, description, report, retry, c.req.uri) ?? ()
+    c.res.content_type = "text/html"
+    templates.base(mut c.res.body, preferences.get(a, c), title, content, std.bytes.Bytes.new(), templates.HeaderOptions {})
+}
+
+// DO NOT COMPRESS
+fn skip_compress(c: fiber.Ctx) -> bool {
+    let p = std.text.from_utf8_lossy(c.req.uri.path)
+    p.len() > 9 && (p.starts_with("/_/api") || p.starts_with("/_/proxy") || p.starts_with("/_/static"))
+}
+
+// log_err gives the error back after it writes the log line
+fn log_err(e: gostd.Err, what: str) -> gostd.Err needs { std.sys.Stdio } {
+    misc.log_println("error getting $what: ${e.msg}")
+    e.clone()
+}
+
+fn routes(c: cfg.Config) -> fiber.Router {
+    let r = fiber.Router {}
+    r.get("/")
+    r.get("/index.html")
+    r.use_all("/_/static/")
+    r.get("/favicon.ico")
+    r.get("/apple-touch-icon.png")
+    r.get("/robots.txt")
+    r.get("/search")
+    r.get("/stream")
+    r.get("/feed")
+    r.get("/on/:id")
+    r.get("/w/player")
+    r.get("/tags/:tag")
+    r.get("/tags/:tag/popular-tracks")
+    r.get("/tags/:tag/playlists")
+    r.get("/discover")
+    r.get("/charts")
+    if c.proxy_images { r.get("/_/proxy/images") }
+    r.get("/_/api/hls/*")
+    r.get("/_/proxy/hls/:author/:track/:quality/:preset/:protocol/*")
+    r.get("/_/api/progressive/*")
+    if c.proxy_streams { r.post("/_/api/wv") }
+    if c.enable_api { r.use_all("/_/api/v2") }
+    if c.instance_info { r.get("/_/info") }
+    if c.restream {
+        r.use_all("/_/restream")
+        r.get("/_/api/restream/:author/:track")
+        r.get("/_/download/:author/:track")
+        r.post("/_/download/:author/:track")
+    }
+    r.get("/_/preferences")
+    r.post("/_/preferences")
+    r.get("/_/preferences/reset")
+    r.get("/_/preferences/export")
+    r.post("/_/preferences/import")
+    r.get("/_/searchSuggestions")
+    r.get("/_/opensearch.xml")
+    r.get("/:user/tracks")
+    r.get("/:user/sets")
+    r.get("/:user/albums")
+    r.get("/:user/reposts")
+    r.get("/:user/likes")
+    r.get("/:user/popular-tracks")
+    r.get("/:user/followers")
+    r.get("/:user/following")
+    r.get("/:user/:track")
+    r.get("/_/partials/comments/:id")
+    r.get("/_/rss/:user")
+    r.get("/:user")
+    r.get("/:user/sets/:playlist")
+    r.get("/:user/_/related")
+    r.get("/:user/:track/recommended")
+    r.get("/:user/:track/sets")
+    r.get("/:user/:track/albums")
+    r
+}
+
+fn run_route(a: app.State, key: str, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Clock, std.sys.Net, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { gostd.Err } {
+    match key {
+        "GET /" | "GET /index.html" => {
+            v.begin(mut c, preferences.get(a, c), "")
+            v.body()
+            templates.main_page(mut v.content, a)?
+        }
+        "USE /_/static/" => static_files.serve(a, mut c)?,
+        // why? because when you load a page without link rel="icon" the browser will
+        // try to load favicon from default location,
+        // and this path loads the user "favicon" by default
+        "GET /favicon.ico" => c.redirect(308, "/_/static/favicon.svg"),
+        "GET /apple-touch-icon.png" => c.redirect(308, "/_/static/apple-touch-icon.png"),
+        "GET /robots.txt" => c.send_str("User-agent: *\nDisallow: /"),
+        "GET /search" => search(a, mut c, mut v)?,
+        // someone is trying to hit those endpoints on sc.maid.zone at like 4am lol
+        // those are authentication-only, planning to make something similar later on
+        "GET /stream" | "GET /feed" => c.redirect(303, "/"),
+        "GET /on/:id" => on(a, mut c)?,
+        "GET /w/player" => embed(a, mut c, mut v)?,
+        "GET /tags/:tag" => tag_recent(a, mut c, mut v)?,
+        "GET /tags/:tag/popular-tracks" => tag_popular(a, mut c, mut v)?,
+        "GET /tags/:tag/playlists" => tag_playlists(a, mut c, mut v)?,
+        "GET /discover" => {
+            let prefs = preferences.get(a, c)
+            let p = try { sc.get_mixed_selections(a, prefs)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "mixed selections") }
+            v.begin(mut c, prefs, "Discover")
+            v.body()
+            templates.selection(mut v.content, a, "Discover Playlists", p)?
+        }
+        "GET /charts" => {
+            let prefs = preferences.get(a, c)
+            let p = try { sc.get_chart_selections(a, prefs)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "chart selections") }
+            v.begin(mut c, prefs, "Charts")
+            v.body()
+            templates.selection(mut v.content, a, "Top Charts", p)?
+        }
+        "GET /_/proxy/images" => proxy_images.images(a, mut c)?,
+        "GET /_/api/hls/*" => proxy_streams.api_hls(a, mut c)?,
+        "GET /_/proxy/hls/:author/:track/:quality/:preset/:protocol/*" => proxy_streams.proxy_hls(a, mut c)?,
+        "GET /_/api/progressive/*" => proxy_streams.progressive(a, mut c)?,
+        "POST /_/api/wv" => proxy_streams.wv(a, mut c)?,
+        "USE /_/api/v2" => api.v2(a, mut c)?,
+        "GET /_/info" => info(a, mut c),
+        "USE /_/restream" => restream.old_path(mut c)?,
+        "GET /_/api/restream/:author/:track" => restream.api(a, mut c)?,
+        "GET /_/download/:author/:track" => download(a, mut c, mut v)?,
+        "POST /_/download/:author/:track" => {
+            let body = std.text.from_utf8_lossy(c.req.body).replace("+", "%20")
+            c.redirect(303, "/_/api/restream/${c.param("author")}/${c.param("track")}?metadata=true&$body")
+        }
+        "GET /_/preferences" => preferences.page(a, mut c)?,
+        "POST /_/preferences" => preferences.update(a, mut c),
+        "GET /_/preferences/reset" => preferences.reset(mut c),
+        "GET /_/preferences/export" => preferences.export_(a, mut c),
+        "POST /_/preferences/import" => preferences.import_(a, mut c)?,
+        "GET /_/searchSuggestions" => search_suggestions(a, mut c)?,
+        "GET /_/opensearch.xml" => opensearch(mut c),
+        // Currently, /:user is the tracks page
+        "GET /:user/tracks" => c.redirect(303, "/${c.param("user")}"),
+        "GET /:user/sets" => user_page(a, mut c, mut v, .Sets)?,
+        "GET /:user/albums" => user_page(a, mut c, mut v, .Albums)?,
+        "GET /:user/reposts" => user_page(a, mut c, mut v, .Reposts)?,
+        "GET /:user/likes" => user_page(a, mut c, mut v, .Likes)?,
+        "GET /:user/popular-tracks" => user_page(a, mut c, mut v, .PopularTracks)?,
+        "GET /:user/followers" => user_page(a, mut c, mut v, .Followers)?,
+        "GET /:user/following" => user_page(a, mut c, mut v, .Following)?,
+        "GET /:user/:track" => track(a, mut c, mut v)?,
+        "GET /_/partials/comments/:id" => comments(a, mut c, mut v)?,
+        "GET /_/rss/:user" => rss(a, mut c)?,
+        "GET /:user" => user_page(a, mut c, mut v, .Tracks)?,
+        "GET /:user/sets/:playlist" => playlist(a, mut c, mut v)?,
+        "GET /:user/_/related" => user_page(a, mut c, mut v, .Related)?,
+        // I'd like to make this "related" but keeping it "recommended" to have the same url as soundcloud
+        "GET /:user/:track/recommended" => track_page(a, mut c, mut v, .Recommended)?,
+        "GET /:user/:track/sets" => track_page(a, mut c, mut v, .Sets)?,
+        "GET /:user/:track/albums" => track_page(a, mut c, mut v, .Albums)?,
+        _ => fail gostd.err("Not Found"),
+    }
+}
+
+fn handle(a: app.State, r: fiber.Router, mut c: fiber.Ctx) needs { http.Client, std.sys.Clock, std.sys.Net, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.os.Libc } {
+    if !fiber.known_method(c.req.method) {
+        c.send_status(501)
+        return
+    }
+    c.path = fiber.clean_path(std.text.from_utf8_lossy(c.req.uri.path_original))
+    c.trusted = !a.cfg.trusted_proxy_check || fiber.is_trusted(c.fd, a.cfg.trusted_proxies)
+    let v = View {}
+    try {
+        match r.find(c.req.method, c.path) {
+            .Route { key, params } => {
+                c.params = params.clone()
+                run_route(a, key, mut c, mut v)?
+            }
+            .WrongMethod { allow } => {
+                c.res.set("Allow", allow)
+                fail gostd.err("Method Not Allowed")
+            }
+            .NotFound => fail gostd.err("Not Found"),
+        }
+        v.finish(mut c)
+        if !skip_compress(c) { c.compress() }
+    } catch {
+        gostd.Err { msg, detailed } => {
+            // the head is on the wire already
+            if c.res.sent {
+                c.res.close = true
+                return
+            }
+            v.abort(mut c)
+            error_handler(a, mut c, gostd.Err { msg, detailed })
+        }
+    }
+}
+
+fn search(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Stdio } fails { gostd.Err } {
+    let prefs = preferences.get(a, c)
+
+    let q = c.peek("q")
+    let t = c.peek("type")
+    let args = c.peek("pagination")
+    if args == "" {
+        let b = std.bytes.Bytes.new()
+        b.push_str("q=")
+        fasthttp.append_quoted_arg(mut b, std.bytes.of_str(q))
+        args = b.to_str() ?? ""
+    } else if q == "" {
+        if gostd.last_index(args, "&") is .Some(i) {
+            q = std.text.from_utf8_lossy(fasthttp.append_unquoted_arg(std.bytes.of_str(gostd.after(args, i + 3)?)))
+        }
+    }
+    v.options = templates.HeaderOptions { search_query: q.clone(), search_type: t.clone() }
+
+    match t {
+        "any" => {
+            let p = try { sc.search(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "any for $q") }
+            v.begin(mut c, prefs, q)
+            v.body()
+            templates.search(mut v.content, a, p, prefs, q)?
+        }
+        "tracks" => {
+            let p = try { sc.search_tracks(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "tracks for $q") }
+            v.begin(mut c, prefs, "tracks: $q")
+            v.body()
+            templates.search_tracks(mut v.content, a, p, prefs, q)?
+        }
+        "users" => {
+            let p = try { sc.search_users(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "users for $q") }
+            v.begin(mut c, prefs, "users: $q")
+            v.body()
+            templates.search_users(mut v.content, a, p, prefs, q)?
+        }
+        "playlists" => {
+            let p = try { sc.search_playlists(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "playlists for $q") }
+            v.begin(mut c, prefs, "playlists: $q")
+            v.body()
+            templates.search_playlists(mut v.content, a, p, prefs, q)?
+        }
+        _ => c.send_status(404),
+    }
+}
+
+fn on(a: app.State, mut c: fiber.Ctx) needs { http.Client } fails { gostd.Err } {
+    let uri = try { fasthttp.URI.parse_str("https://on.soundcloud.com/${c.param("id")}")? } catch { fasthttp.InvalidUri { msg } => fail gostd.err(msg) }
+    let req = fasthttp.Request { method: .Head, uri }
+    req.set("User-Agent", a.cfg.user_agent)
+
+    let resp = fasthttp.do_with_retry(req)?
+    let loc = resp.header("Location")
+    if loc == "" { fail gostd.err("Not Found") }
+
+    let u = try { gostd.url.parse(loc)? } catch { gostd.url.Error { msg } => fail gostd.err(msg) }
+    c.redirect(303, u.path)
+}
+
+fn embed(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { gostd.Err } {
+    let u = c.peek("url")
+    if u == "" { fail gostd.err("Not Found") }
+
+    let prefs = preferences.get(a, c)
+
+    let t = try { sc.get_arbitrary_track(a, u)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, u) }
+    t.postfix(a, prefs)
+    t.author.postfix(a, prefs)
+
+    let display_err = ""
+    let stream = sc.Stream {}
+
+    prefs.player = cfg.PROGRESSIVE_PLAYER
+    let tr = t.media.select_compatible_progressive(prefs)
+    if tr is .None {
+        display_err = "Failed to get track stream: ${sc.err_incompatible_stream().msg}"
+        if t.policy == sc.POLICY_BLOCK {
+            display_err.push("\nThis track may be blocked in the country where this instance is hosted.")
+        }
+    } else {
+        stream.url = "/_/api/progressive${t.href()}"
+        if !a.cfg.proxy_streams { stream.url.push("?redirect=true") }
+    }
+
+    c.res.content_type = "text/html"
+    v.part = .Direct
+    templates.track_embed(mut c.res.body, a, prefs, t, tr, stream, display_err)?
+    v.part = .Done
+}
+
+fn tag_recent(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Stdio } fails { gostd.Err } {
+    let prefs = preferences.get(a, c)
+    let tag = c.param("tag")
+    let args = c.query("pagination", "limit=20")
+    let p = try { sc.recent_tracks(a, prefs, tag, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$tag tagged recent-tracks") }
+    v.begin(mut c, prefs, "Recent tracks tagged $tag")
+    v.body()
+    templates.recent_tracks(mut v.content, a, tag, p)?
+}
+
+fn tag_popular(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Stdio } fails { gostd.Err } {
+    let prefs = preferences.get(a, c)
+    let tag = c.param("tag")
+    let args = c.query("pagination", "q=*&filter.genre_or_tag=$tag&sort=popular")
+    let p = try { sc.search_tracks(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$tag tagged popular-tracks") }
+    v.begin(mut c, prefs, "Popular tracks tagged $tag")
+    v.body()
+    templates.popular_tracks(mut v.content, a, tag, p)?
+}
+
+fn tag_playlists(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Stdio } fails { gostd.Err } {
+    let prefs = preferences.get(a, c)
+    let tag = c.param("tag")
+    // Using a different method, since /playlists/discovery endpoint seems to be broken :P
+    let args = c.query("pagination", "q=*&filter.genre_or_tag=$tag")
+    let p = try { sc.search_playlists(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$tag tagged playlists") }
+    v.begin(mut c, prefs, "Playlists tagged $tag")
+    v.body()
+    templates.tagged_playlists(mut v.content, a, tag, p)?
+}
+
+fn info(a: app.State, mut c: fiber.Ctx) {
+    let o = std.bytes.Bytes.new()
+    o.push_str("{\"DefaultPreferences\":")
+    a.cfg.default_preferences.push_json(mut o)
+    o.push_str(",\"Commit\":")
+    gostd.json.push_string(mut o, a.cfg.commit)
+    o.push_str(",\"Repo\":")
+    gostd.json.push_string(mut o, a.cfg.repo)
+    o.push_str(",\"ProxyImages\":${a.cfg.proxy_images},\"ProxyStreams\":${a.cfg.proxy_streams},\"Restream\":${a.cfg.restream}")
+    o.push_str(",\"GetWebProfiles\":${a.cfg.get_web_profiles},\"EnableAPI\":${a.cfg.enable_api}}")
+    c.res.content_type = "application/json"
+    c.res.body = move o
+}
+
+fn download(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Clock } fails { gostd.Err } {
+    let p = preferences.get(a, c)
+    p.proxy_images = false
+    p.proxy_streams = false
+
+    let t = sc.get_track(a, "${c.param("author")}/${c.param("track")}")?
+    let disabled_formats = t.get_disabled_formats()
+    if disabled_formats.get(p.download_audio) { p.download_audio = cfg.AUDIO_AAC }
+
+    v.begin(mut c, p, "Download ${t.title} by ${t.author.username}")
+    v.body()
+    templates.download_track(mut v.content, a, p, t, disabled_formats)?
+}
+
+fn search_suggestions(a: app.State, mut c: fiber.Ctx) needs { http.Client } fails { gostd.Err } {
+    let q = c.peek("q")
+    if q == "" { fail gostd.err("Bad Request") }
+
+    let s = sc.get_search_suggestions(a, q)?
+    let os = c.peek("format") == "opensearch"
+
+    let o = std.bytes.Bytes.new()
+    if os {
+        o.push_str("[")
+        gostd.json.push_string(mut o, q)
+        o.push_str(",")
+    }
+    o.push_str("[")
+    for i in 0..s.len() {
+        if i > 0 { o.push_str(",") }
+        gostd.json.push_string(mut o, s[i])
+    }
+    o.push_str("]")
+    if os { o.push_str("]") }
+    c.res.content_type = "application/json; charset=utf-8"
+    c.res.body = move o
+}
+
+fn push_opensearch_url(mut o: std.bytes.Bytes, template: str, kind: str, rel: str) {
+    o.push_str("<Url method=\"get\" template=\"")
+    gostd.xml.push_escape(mut o, template)
+    o.push_str("\" type=\"$kind\"")
+    if rel != "" { o.push_str(" rel=\"$rel\"") }
+    o.push_str("></Url>")
+}
+
+fn opensearch(mut c: fiber.Ctx) {
+    let base = c.base_url()
+    let o = std.bytes.Bytes.new()
+    o.push_str("<OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\">")
+    gostd.xml.push_elem(mut o, "Description", "Frontend for SoundCloud")
+    gostd.xml.push_elem(mut o, "LongName", "bloodcloak")
+    gostd.xml.push_elem(mut o, "ShortName", "bloodcloak")
+    gostd.xml.push_elem(mut o, "Image", "$base/_/static/favicon.svg")
+    push_opensearch_url(mut o, "$base/search?q={searchTerms}&type=any", "text/html", "results")
+    push_opensearch_url(mut o, "$base/_/searchSuggestions?q={searchTerms}&format=opensearch", "application/x-suggestions+json", "")
+    push_opensearch_url(mut o, "$base/_/opensearch.xml", "application/opensearchdescription+xml", "self")
+    o.push_str("</OpenSearchDescription>")
+    c.res.content_type = "application/xml; charset=utf-8"
+    c.res.body = move o
+}
+
+enum UserTab { Tracks, Sets, Albums, Reposts, Likes, PopularTracks, Followers, Following, Related }
+
+// user_page holds the nine /:user handlers of main.go, which differ in one call and one template
+fn user_page(a: app.State, mut c: fiber.Ctx, mut v: View, tab: UserTab) needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { gostd.Err } {
+    let prefs = preferences.get(a, c)
+    let name = c.param("user")
+    let what = match tab {
+        .Tracks => "", .Sets => " (playlists)", .Albums => " (albums)", .Reposts => " (reposts)", .Likes => " (likes)",
+        .PopularTracks => " (popular-tracks)", .Followers => " (followers)", .Following => " (following)", .Related => " (related)",
+    }
+    let u = try { sc.get_user(a, name)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name$what") }
+    u.postfix(a, prefs)
+
+    let args = ""
+    match tab {
+        .PopularTracks => (),
+        .Related => (),
+        _ => args = c.query("pagination", "limit=20"),
+    }
+    match tab {
+        .Tracks => {
+            let p = try { u.get_tracks(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name tracks") }
+            v.user(mut c, a, prefs, u)?
+            templates.user(mut v.content, a, prefs, u, p)?
+        }
+        .Sets => {
+            let p = try { u.get_playlists(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name playlists") }
+            v.user(mut c, a, prefs, u)?
+            templates.user_playlists(mut v.content, a, prefs, u, p)?
+        }
+        .Albums => {
+            let p = try { u.get_albums(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name albums") }
+            v.user(mut c, a, prefs, u)?
+            templates.user_albums(mut v.content, a, prefs, u, p)?
+        }
+        .Reposts => {
+            let p = try { u.get_reposts(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name reposts") }
+            v.user(mut c, a, prefs, u)?
+            templates.user_reposts(mut v.content, a, prefs, u, p)?
+        }
+        .Likes => {
+            let p = try { u.get_likes(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name likes") }
+            v.user(mut c, a, prefs, u)?
+            templates.user_likes(mut v.content, a, prefs, u, p)?
+        }
+        .PopularTracks => {
+            let p = try { u.get_top_tracks(a, prefs)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name popular tracks") }
+            v.user(mut c, a, prefs, u)?
+            templates.user_top_tracks(mut v.content, a, prefs, u, p)?
+        }
+        .Followers => {
+            let p = try { u.get_followers(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name followers") }
+            v.user(mut c, a, prefs, u)?
+            templates.user_followers(mut v.content, a, prefs, u, p)?
+        }
+        .Following => {
+            let p = try { u.get_following(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name following") }
+            v.user(mut c, a, prefs, u)?
+            templates.user_following(mut v.content, a, prefs, u, p)?
+        }
+        .Related => {
+            let p = try { u.get_related(a, prefs)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name related users") }
+            v.user(mut c, a, prefs, u)?
+            templates.user_related(mut v.content, a, prefs, u, p)?
+        }
+    }
+}
+
+fn View.user(mut v: View, mut c: fiber.Ctx, a: app.State, prefs: cfg.Preferences, u: sc.User) needs { http.Client } fails { gostd.Err } {
+    v.begin(mut c, prefs, u.username)
+    templates.user_header(mut v.head, a, u)?
+    v.body()
+}
+
+enum TrackTab { Recommended, Sets, Albums }
+
+// track_page holds the three /:user/:track/... handlers of main.go
+fn track_page(a: app.State, mut c: fiber.Ctx, mut v: View, tab: TrackTab) needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { gostd.Err } {
+    let prefs = preferences.get(a, c)
+    let what = match tab { .Recommended => "related", .Sets => "sets", .Albums => "albums" }
+    let name = "${c.param("track")} from ${c.param("user")}"
+    let t = try { sc.get_track(a, "${c.param("user")}/${c.param("track")}")? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name ($what)") }
+    t.postfix(a, prefs)
+    t.author.postfix(a, prefs)
+
+    let args = c.query("pagination", "limit=20")
+    let title = "${t.title} by ${t.author.username}"
+    match tab {
+        .Recommended => {
+            let p = try { t.get_related(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name related tracks") }
+            v.begin(mut c, prefs, title)
+            templates.track_header(mut v.head, a, prefs, t, false)?
+            v.body()
+            templates.related_tracks(mut v.content, a, prefs, t, p)?
+        }
+        .Sets => {
+            let p = try { t.get_playlists(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name sets") }
+            v.begin(mut c, prefs, title)
+            templates.track_header(mut v.head, a, prefs, t, false)?
+            v.body()
+            templates.track_in_playlists(mut v.content, a, prefs, t, p)?
+        }
+        .Albums => {
+            let p = try { t.get_albums(a, prefs, args)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name albums") }
+            v.begin(mut c, prefs, title)
+            templates.track_header(mut v.head, a, prefs, t, false)?
+            v.body()
+            templates.track_in_albums(mut v.content, a, prefs, t, p)?
+        }
+    }
+}
+
+struct Selected {
+    tr: Option<sc.Transcoding> = .None,
+    stream: sc.Stream = sc.Stream {},
+    err: str = "",
+}
+
+// select_stream = the switch over prefs.Player. it changes prefs.player, which the templates read later
+fn select_stream(a: app.State, mut prefs: cfg.Preferences, t: sc.Track) -> Selected needs { http.Client, std.sys.Clock } {
+    let r = Selected {}
+    if prefs.player == cfg.AUTO_PLAYER {
+        if t.policy == sc.POLICY_SNIP {
+            prefs.player = if a.cfg.restream { cfg.RESTREAM_PLAYER } else { cfg.PROGRESSIVE_PLAYER }
+        } else if t.media.has_drm() {
+            prefs.player = cfg.HLS_PLAYER
+        }
+    }
+    match prefs.player.clone() {
+        "auto" => {
+            // clientside will try to do hls, restream/progressive is fallback
+            if a.cfg.restream {
+                r.stream.url = "/_/api/restream${t.href()}"
+                r.tr = t.media.select_compatible_restream(prefs.restream_audio)
+            } else {
+                r.stream.url = "/_/api/progressive${t.href()}"
+                if !prefs.proxy_streams { r.stream.url.push("?redirect=true") }
+                r.tr = t.media.select_compatible_progressive(prefs)
+            }
+        }
+        "hls" => {
+            r.tr = t.media.select_compatible_any_hls(prefs)
+            if r.tr is .Some(tr) {
+                r.stream.url = "/_/api/hls${t.href()}"
+                if !prefs.proxy_streams { r.stream.url.push("?redirect_parts=true") }
+                if tr.has_drm() {
+                    let license = try { tr.get_stream(a, "", t)?.value.license } catch { gostd.Err { msg, .. } => {
+                        r.err = msg
+                        ""
+                    } }
+                    r.stream.license = if prefs.proxy_streams { "/_/api/wv?license_token=$license" } else { "https://license.media-streaming.soundcloud.cloud/playback/widevine?license_token=$license" }
+                }
+            } else {
+                r.err = sc.err_incompatible_stream().msg
+            }
+        }
+        "restream" => {
+            r.stream.url = "/_/api/restream${t.href()}"
+            r.tr = t.media.select_compatible_restream(prefs.restream_audio)
+            if r.tr is .None { r.err = sc.err_incompatible_stream().msg }
+        }
+        "progressive" => {
+            r.tr = t.media.select_compatible_progressive(prefs)
+            if r.tr is .None {
+                r.err = sc.err_incompatible_stream().msg
+            } else {
+                r.stream.url = "/_/api/progressive${t.href()}"
+                if !prefs.proxy_streams { r.stream.url.push("?redirect=true") }
+            }
+        }
+        _ => (),
+    }
+    r
+}
+
+// intn = rand.Intn
+fn intn(n: u64) -> u64 needs { std.sys.Random } fails { gostd.Err } {
+    if n == 0 { fail gostd.err("invalid argument to Intn") }
+    let v: u64 = 0
+    for b in std.sys.Random.bytes(6) ?? [] { v = v * 256 + b.to_u64() }
+    v % n
+}
+
+fn track(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { gostd.Err } {
+    let prefs = preferences.get(a, c)
+
+    let name = "${c.param("track")} from ${c.param("user")}"
+    let t = try { sc.get_track(a, "${c.param("user")}/${c.param("track")}")? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, name) }
+    t.postfix(a, prefs)
+    t.author.postfix(a, prefs)
+
+    let s = select_stream(a, mut prefs, t)
+    let display_err = ""
+    if s.err != "" {
+        display_err = if t.policy == sc.POLICY_BLOCK {
+            "This track is blocked in the country where this instance is hosted. Please try another"
+        } else {
+            "Failed to get track stream: ${s.err}"
+        }
+    }
+
+    let playlist: Option<sc.Playlist> = .None
+    let next_track: Option<sc.Track> = .None
+    let mode = c.query("mode", prefs.default_autoplay_mode)
+    let pl = c.peek("playlist")
+    if pl != "" {
+        let p = try { sc.get_playlist(a, pl)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$pl playlist (track)") }
+        p.postfix(a, prefs)
+        for x in mut p.tracks { x.postfix(a, prefs) }
+
+        let next: Option<u64> = .None
+        if mode == cfg.AUTOPLAY_RANDOM {
+            next = .Some(intn(p.tracks.len())?)
+        } else {
+            for i in 0..p.tracks.len() {
+                if p.tracks[i].id == t.id { next = .Some((i + 1) % p.tracks.len()) }
+            }
+        }
+
+        if next is .Some(i) {
+            let n = p.tracks[i].clone()
+            if n.title == "" {
+                n = sc.get_track_by_id(a, n.id)?
+                n.postfix(a, prefs)
+            }
+            next_track = .Some(move n)
+            playlist = .Some(move p)
+        }
+    }
+
+    if prefs.autoplay_next_related_track && next_track is .None && c.peek("playRelated") != "false" {
+        let rel = (try t.get_related(a, prefs, "?limit=4")).ok()
+        if rel is .Some(l) && !l.collection.is_empty() {
+            let prev = c.peek("prev")
+            let n = t.clone()
+            let i = l.collection.len()
+            while i > 0 && (n.id == t.id || n.id == prev) {
+                i -= 1
+                n = l.collection[i].clone()
+            }
+            next_track = .Some(move n)
+        }
+    }
+
+    let comms: Option<sc.Paginated<sc.Comment>> = .None
+    let q = c.peek("pagination")
+    if q != "" {
+        comms = .Some(try { t.get_comments(a, prefs, q)? } catch { gostd.Err { msg, detailed } => {
+            misc.log_println("failed to get $name comments: $msg")
+            fail gostd.Err { msg, detailed }
+        } })
+    }
+
+    let autoplay = c.peek("autoplay") == "true"
+    let volume = c.peek("volume")
+    let last_ts = c.req.uri.query_args.get_uint_or_zero("last_ts")
+    v.begin(mut c, prefs, "${t.title} by ${t.author.username}")
+    templates.track_header(mut v.head, a, prefs, t, true)?
+    v.body()
+    // its so much arguments i should do something about it maybe lol
+    templates.track(mut v.content, a, prefs, t, s.tr, s.stream, display_err, autoplay, playlist, next_track, volume, mode, comms, last_ts)?
+}
+
+fn comments(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client } fails { gostd.Err } {
+    let id = c.param("id")
+    let pagination = c.peek("pagination")
+    if pagination == "" { fail gostd.err("Bad Request") }
+
+    let prefs = preferences.get(a, c)
+
+    let t = sc.Track { id: id.clone() }
+    let comm = t.get_comments(a, prefs, pagination)?
+
+    if comm.next_href != "" {
+        let rest = gostd.after(comm.next_href, sc.H + 18 + id.len())?
+        if comm.collection.is_empty() { fail gostd.err("runtime error: index out of range [-1]") }
+        let last = comm.collection[comm.collection.len() - 1].timestamp
+        c.res.set("Next", "?pagination=${gostd.url.query_escape(rest)}&last_ts=$last")
+    } else {
+        c.res.set("Next", "done")
+    }
+
+    let last_ts = c.req.uri.query_args.get_uint_or_zero("last_ts")
+    c.res.content_type = "text/html"
+    v.part = .Direct
+    templates.comments_list(mut c.res.body, a, prefs, comm, last_ts)?
+    v.part = .Done
+}
+
+fn rss(a: app.State, mut c: fiber.Ctx) needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { gostd.Err } {
+    let prefs = preferences.get(a, c)
+
+    if a.cfg.proxy_images {
+        let b = c.peek("proxy_images")
+        if c.req.uri.query_args.has("proxy_images") { prefs.proxy_images = b == "true" }
+    }
+
+    let name = c.param("user")
+    let u = try { sc.get_user(a, name)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "$name (rss)") }
+
+    let feed = u.generate_feed(a, prefs, c.base_url())?
+    c.res.content_type = "application/rss+xml"
+    c.res.body = move feed
+}
+
+fn playlist(a: app.State, mut c: fiber.Ctx, mut v: View) needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { gostd.Err } {
+    let prefs = preferences.get(a, c)
+
+    let name = "${c.param("playlist")} playlist from ${c.param("user")}"
+    let p = try { sc.get_playlist(a, "${c.param("user")}/sets/${c.param("playlist")}")? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, name) }
+    // Don't ask why
+    p.postfix_all(a, prefs)
+
+    let q = c.peek("pagination")
+    if q != "" {
+        let (tracks, next) = try { sc.get_next_missing_tracks(a, q)? } catch { gostd.Err { msg, detailed } => fail log_err(gostd.Err { msg, detailed }, "${c.param("playlist")} playlist tracks from ${c.param("user")}") }
+        for t in mut tracks { t.postfix(a, prefs) }
+        p.tracks = move tracks
+        p.missing_tracks = std.text.join(next, ",")
+    }
+
+    v.begin(mut c, prefs, "${p.title} by ${p.author.username}")
+    templates.playlist_header(mut v.head, a, p)?
+    v.body()
+    templates.playlist(mut v.content, a, prefs, p)?
+}
+
+fn get_client_id(a: app.State) needs { http.Client, std.sys.Stdio } {
+    try { sc.get_client_id(a)? } catch { gostd.Err { msg, .. } => misc.println("Got error extracting ClientID, using previously extracted, please report as issue: $msg") }
+}
+
+fn due(n: i64, every: i64) -> bool { n % std.num.max(every, 1) == 0 }
+
+// tickers = the goroutines with a time.Ticker
+fn tickers(a: app.State) needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let start = fiber.now_secs()
+    let done = start
+    loop {
+        std.time.sleep(std.time.millis(1000))
+        if std.tasks.scope_cancelled() { return }
+        let now = fiber.now_secs()
+        while done < now {
+            done += 1
+            let n = done - start
+            let k = a.cfg
+            if k.client_id == "" && due(n, k.client_id_ttl) { get_client_id(a) }
+            if due(n, k.user_cache_clean_delay) { sc.clean_users(a) }
+            if due(n, k.track_cache_clean_delay) { sc.clean_tracks(a) }
+            if due(n, k.playlist_cache_clean_delay) { sc.clean_playlists(a) }
+            if k.fetch_instances && due(n, k.instances_ttl) {
+                try { instances.fetch(a)? } catch { gostd.Err { msg, .. } => misc.println("failed to fetch instance list: $msg, using stale list") }
+            }
+        }
+    }
+}
+
+fn fatal(msg: str) needs { std.sys.Stdio, std.sys.Process } {
+    misc.log_println(msg)
+    std.sys.Process.exit(1)
+}
+
+// cute
+const ART: str = "\n            ⠀⠀⠀⠀⢀⡴⣆⠀⠀⠀⠀⠀⣠⡀⠀⠀⠀⠀⠀⠀⣼⣿⡗⠀⠀⠀⠀\n            ⠀⠀⠀⣠⠟⠀⠘⠷⠶⠶⠶⠾⠉⢳⡄⠀⠀⠀⠀⠀⣧⣿⠀⠀⠀⠀⠀\n            ⠀⠀⣰⠃⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢻⣤⣤⣤⣤⣤⣿⢿⣄⠀⠀⠀⠀\n  _         ⠀⠀⡇⠀⢀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣧⠀⠀⠀⠀⠀⠀⠙⣷⡴⠶⣦\n | |__  __  ⠀⠀⢱⡀⠀⠉⠉⠀⠀⠀⠀⠛⠃⠀⢠⡟⠂⠀⠀⢀⣀⣠⣤⠿⠞⠛⠋\n | '_ \\/ _| ⣠⠾⠋⠙⣶⣤⣤⣤⣤⣤⣀⣠⣤⣾⣿⠴⠶⠚⠋⠉⠁⠀⠀⠀⠀⠀⠀\n |_.__/\\__| ⠛⠒⠛⠉⠉⠀⠀⠀⣴⠟⣣⡴⠛⠋⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀\n~~~~~~~~~~~~~~~~~~~~⠛⠛~~~~~~~~~~~~~~~~~~~~~~~~"
+
+fn banner(c: cfg.Config) needs { std.sys.Stdio } {
+    misc.println(ART)
+    let addr = if c.addr.starts_with(":") { "127.0.0.1${c.addr}" } else { c.addr.clone() }
+    let table = [
+        ("Built from", "${c.commit} (${c.repo})"),
+        ("ProxyStreams", boolean(c.proxy_streams)),
+        ("ProxyImages", boolean(c.proxy_images)),
+        ("Restream", boolean(c.restream)),
+        ("GetWebProfiles", boolean(c.get_web_profiles)),
+        ("Listening on", "http://$addr"),
+    ]
+    for (key, value) in table {
+        let pad = ""
+        for _ in key.len()..14 { pad.push(" ") }
+        misc.println("$key$pad :: $value")
+    }
+    misc.println("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~")
+    if c.codegen_config { misc.log_println("Warning: you have CodegenConfig enabled, but the config was loaded dynamically.") }
+    if c.prefork { misc.log_println("Warning: Prefork has no effect here, one process uses all cores.") }
+}
+
+// listen = net.Listen for the Addr and Network of the config
+fn listen(c: cfg.Config) -> std.os.Fd needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    if c.network == "unix" { return std.sys.Unix.listen_with_mode(c.addr, 1024, c.unix_socket_perms)? }
+    let v6 = c.network == "tcp6"
+    let at = c.addr.rfind(":") ?? c.addr.len()
+    let host = gostd.sub(c.addr, 0, at).trim_matches("[").trim_matches("]")
+    let n = gostd.sub(c.addr, at + 1, c.addr.len()).parse_u64()?
+    if n > 65_535 { fail std.Malformed { at } }
+    let port = n.to_u16()
+    let addr = if host == "" {
+        if v6 { std.sys.SocketAddr.unspecified_v6(port) } else { std.sys.SocketAddr.unspecified(port) }
+    } else if host == "localhost" {
+        if v6 { std.sys.SocketAddr.localhost_v6(port) } else { std.sys.SocketAddr.localhost(port) }
+    } else {
+        std.sys.SocketAddr.parse_ip(host, port)?
+    }
+    std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, backlog: 1024 })?
+}
+
+const WORKERS: u64 = 200
+
+fn serve(a: app.State) needs { http.Client, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let r = routes(a.cfg)
+    let s = fiber.Server.new()?
+    try {
+        let l = listen(a.cfg)?
+        let n = fiber.task_count(WORKERS)
+        std.tasks.for_n_unordered(n + 1, n + 1, { i =>
+            if i == n { tickers(a) } else { s.run(l, i, { mut c => handle(a, r, mut c) }) }
+        })
+        std.sys.Net.close_quiet(move l)
+    } catch { _ => fatal("listen ${a.cfg.network} ${a.cfg.addr}: cannot bind to this address") }
+    s.close()
+}
+
+fn start(a: app.State) needs { http.Client, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    if a.cfg.client_id != "" {
+        std.sync.Shared.with_mutex(a.client_id, { mut c => c.id = a.cfg.client_id.clone() })
+    } else {
+        try { sc.get_client_id(a)? } catch { gostd.Err { msg, .. } => {
+            misc.log_println("Failed to get ClientID: $msg")
+            misc.log_println("please report this as  issue")
+            fatal("For temporary workaround, you can manually extract this token and set in your config: https://git.maid.zone/stuff/soundcloak/src/branch/main/docs/INSTANCE_GUIDE.md#script-version-clientid-not-found")
+        } }
+    }
+    if a.cfg.fetch_instances {
+        try { instances.check_source(a.cfg)? } catch { gostd.Err { msg, .. } => fatal(msg) }
+        try { instances.fetch(a)? } catch { gostd.Err { msg, .. } => misc.log_println("failed to fetch instance list: $msg") }
+    }
+    banner(a.cfg)
+    serve(a)?
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError, regex.Refused } {
+    let c = cfg.load()
+    if c.soundcloud_api_proxy != "" {
+        fatal("SoundcloudApiProxy is set, but the blood http client has no proxy support. bloodcloak stops, so that it does not connect to SoundCloud without your proxy")
+    }
+    let a = app.State.new(c)?
+    provide { http.Client.Host } {
+        try { start(a)? } catch { std.sys.IoError { .. } => fatal("cannot start the server") }
+    }
+    a.close()
+}

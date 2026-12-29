@@ -1,0 +1,25 @@
+namespace gostd
+
+fn json_str(s: str) -> str {
+    let o = std.bytes.Bytes.new()
+    json.push_string(mut o, s)
+    o.to_str() ?? ""
+}
+
+test "html escape is the one of Go" {
+    assert html.escape_string("<a href=\"x\">'&'</a>") == "&lt;a href=&#34;x&#34;&gt;&#39;&amp;&#39;&lt;/a&gt;"
+    assert html.unescape_string("&lt;b&gt; &amp;amp; &#39;") == "<b> &amp; '"
+}
+
+test "json escapes html as json.Marshal does" {
+    assert json_str("a<b>&\"\n") == r#""a\u003cb\u003e\u0026\"\n""#
+}
+
+test "url escape" {
+    assert url.query_escape("a b/ü?&=") == "a+b%2F%C3%BC%3F%26%3D"
+}
+
+test "strings" {
+    assert replace_first("a-large.a-large.", "-large.", "-t200x200.") == "a-t200x200.a-large."
+    assert (try after("abc", 4)).ok() is .None
+}

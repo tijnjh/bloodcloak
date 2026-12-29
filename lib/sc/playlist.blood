@@ -1,0 +1,151 @@
+namespace sc
+
+// Functions/structures related to playlists
+
+pub struct Playlist {
+    pub artwork: str = "",
+    pub created_at: str = "",
+    pub description: str = "",
+    pub kind: str = "", // should always be "playlist"! or "system-playlist"
+    pub last_modified: str = "",
+    pub permalink: str = "",
+    pub tag_list: str = "",
+    pub title: str = "",
+    pub type_: str = "",
+    pub missing_tracks: str = "",
+    pub tracks: Vec<Track> = [],
+    pub author: User = User {},
+    pub likes: i64 = 0,
+    pub reposts: i64 = 0,
+    pub track_count: i64 = 0,
+    pub album: bool = false,
+}
+
+impl Decode for Playlist {
+    fn decode(c: std.json.Cursor) -> Playlist fails { std.json.Bad } {
+        let p = Playlist {}
+        if gostd.json.is_null(c)? { return p }
+        let it = c
+        while it.next_field()? is .Some(f) {
+            let v = f.value
+            if gostd.json.is_null(v)? { continue }
+            if f.key_eq("artwork_url") { p.artwork = gostd.json.text(v)? }
+            else if f.key_eq("created_at") { p.created_at = gostd.json.text(v)? }
+            else if f.key_eq("description") { p.description = gostd.json.text(v)? }
+            else if f.key_eq("kind") { p.kind = gostd.json.text(v)? }
+            else if f.key_eq("last_modified") { p.last_modified = gostd.json.text(v)? }
+            else if f.key_eq("permalink") { p.permalink = gostd.json.text(v)? }
+            else if f.key_eq("tag_list") { p.tag_list = gostd.json.text(v)? }
+            else if f.key_eq("title") { p.title = gostd.json.text(v)? }
+            else if f.key_eq("set_type") { p.type_ = gostd.json.text(v)? }
+            else if f.key_eq("tracks") { p.tracks = decode_tracks(v)? }
+            else if f.key_eq("user") { p.author = User.decode(v)? }
+            else if f.key_eq("likes_count") { p.likes = gostd.json.int(v)? }
+            else if f.key_eq("reposts_count") { p.reposts = gostd.json.int(v)? }
+            else if f.key_eq("track_count") { p.track_count = gostd.json.int(v)? }
+            else if f.key_eq("is_album") { p.album = gostd.json.boolean(v)? }
+        }
+        p
+    }
+}
+
+pub fn get_playlist(a: app.State, permalink: str) -> Playlist needs { http.Client, std.sys.Clock } fails { gostd.Err } {
+    if cache_get(a.playlists, permalink) is .Some(p) { return p.clone() }
+
+    let data = resolve(a, permalink)?
+    let p = try { Playlist.decode(std.json.Cursor.new(data))? } catch { std.json.Bad { .. } => fail wrap(BAD_JSON, "resolve", 200, CAUSE_PARSE) }
+
+    if p.kind != "playlist" && p.kind != "system-playlist" { fail err_kind_not_correct() }
+
+    p.fix_cached(a)?
+
+    cache_put(a.playlists, permalink, p, a.cfg.playlist_ttl)
+    p
+}
+
+// fix_playlists = the loop of Fix(false, false) and Postfix(prefs, false, false)
+pub fn fix_playlists(a: app.State, prefs: cfg.Preferences, mut l: Vec<Playlist>) {
+    for p in mut l {
+        p.fix()
+        p.postfix(a, prefs)
+    }
+}
+
+fn playlist_page(a: app.State, prefs: cfg.Preferences, uri: fasthttp.URI) -> Paginated<Playlist> needs { http.Client } fails { gostd.Err } {
+    let p: Paginated<Playlist> = fetch_page(a, uri, true)?
+    fix_playlists(a, prefs, mut p.collection)
+    p
+}
+
+pub fn search_playlists(a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Playlist> needs { http.Client } fails { gostd.Err } {
+    playlist_page(a, prefs, base_uri_args("/search/playlists", args))?
+}
+
+// fix = Fix(false, false)
+pub fn Playlist.fix(mut p: Playlist) { p.artwork = gostd.replace_first(p.artwork, "-large.", "-t200x200.") }
+
+// fix_cached = Fix(true, true)
+pub fn Playlist.fix_cached(mut p: Playlist, a: app.State) needs { http.Client } fails { gostd.Err } {
+    p.get_missing_tracks(a)?
+    for t in mut p.tracks { t.fix(false) }
+    p.artwork = gostd.replace_first(p.artwork, "-large.", "-t500x500.")
+    p.author.fix(a, false)
+}
+
+pub fn Playlist.postfix(mut p: Playlist, a: app.State, prefs: cfg.Preferences) {
+    if use_image_proxy(a, prefs) && p.artwork != "" { p.artwork = proxied(p.artwork) }
+}
+
+// postfix_all = Postfix(prefs, true, true)
+pub fn Playlist.postfix_all(mut p: Playlist, a: app.State, prefs: cfg.Preferences) {
+    p.postfix(a, prefs)
+    p.author.postfix(a, prefs)
+    for t in mut p.tracks { t.postfix(a, prefs) }
+}
+
+pub fn Playlist.format_description(p: Playlist) -> str {
+    let d = ""
+    if p.description != "" { d.push("${p.description}\n") }
+    d.push("${p.tracks.len()} tracks\n${misc.humanize_number(p.likes)} ❤️ | ${misc.humanize_number(p.reposts)} 🔁")
+    d.push("\nCreated: ${misc.try_format_rfc3339(p.created_at)}\nLast modified: ${misc.try_format_rfc3339(p.last_modified)}")
+    if p.tag_list != "" { d.push("\nTags: ${tag_list_parser(p.tag_list)}") }
+    d
+}
+
+// get_next_missing_tracks gives the tracks and the ids for the next page
+pub fn get_next_missing_tracks(a: app.State, raw: str) -> (Vec<Track>, Vec<str>) needs { http.Client } fails { gostd.Err } {
+    let missing: Vec<str> = []
+    let next: Vec<str> = []
+    for m in raw.split(",") {
+        if missing.len() < 50 { missing.push(m.clone()) } else { next.push(m.clone()) }
+    }
+    (get_tracks(a, std.text.join(missing, ","))?, move next)
+}
+
+pub fn Playlist.get_missing_tracks(mut p: Playlist, a: app.State) needs { http.Client } fails { gostd.Err } {
+    let missing: Vec<str> = []
+    for t in p.tracks {
+        if t.title == "" { missing.push(t.id.clone()) }
+    }
+    if missing.is_empty() { return }
+
+    let (res, next) = get_next_missing_tracks(a, std.text.join(missing, ","))?
+    for t in mut p.tracks {
+        if t.title != "" { continue }
+        for n in res {
+            if n.id == t.id {
+                t = n.clone()
+                break
+            }
+        }
+    }
+    p.missing_tracks = std.text.join(next, ",")
+}
+
+pub fn Playlist.href(p: Playlist) -> str {
+    if p.kind == "system-playlist" { "/discover/sets/${p.permalink}" } else { "/${p.author.permalink}/sets/${p.permalink}" }
+}
+
+pub fn Playlist.tracks_count(p: Playlist) -> i64 {
+    if p.track_count != 0 { p.track_count } else { p.tracks.len().to_i64() }
+}

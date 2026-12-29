@@ -1,0 +1,112 @@
+namespace static_files
+
+// ServeFS of main.go
+
+const PATH: u64 = 10 // len("/_/static/")
+
+// valid = fs.ValidPath
+fn valid(name: str) -> bool {
+    for p in name.split("/") {
+        if p == "" || p == "." || p == ".." { return false }
+    }
+    true
+}
+
+fn open(a: app.State, name: str) -> Vec<u8> needs { std.sys.Fs } fails { gostd.Err } {
+    if a.cfg.embed_files {
+        let .Some(d) = embedded(name) else { fail gostd.err("open $name: file does not exist") }
+        return d
+    }
+    if !valid(name) { fail gostd.err("open $name: invalid argument") }
+    try { std.sys.Fs.read("static/$name")? } catch { std.sys.IoError { .. } => fail gostd.err("openat $name: no such file or directory") }
+}
+
+// encodings looks in the .compression file of the folder: name|enc,enc
+// .None: the file is not in the list
+fn encodings(list: str, name: str) -> Option<Vec<str>> {
+    for h in list.split("\n") {
+        let sp = h.split("|")
+        if sp.len() != 2 || sp[0] != name { continue }
+        let encs: Vec<str> = []
+        for e in sp[1].split(",") {
+            if e != "" { encs.push(e.clone()) }
+        }
+        return .Some(encs)
+    }
+    .None
+}
+
+fn list(a: app.State, dir: str) -> Option<str> needs { std.sys.Fs } {
+    let b = (try open(a, "$dir/.compression")).ok()?
+    .Some(std.text.from_utf8_lossy(b))
+}
+
+fn set_type(mut c: fiber.Ctx, fp: str) {
+    if fp.ends_with(".css") {
+        c.res.content_type = "text/css"
+    } else if fp.ends_with(".js") {
+        c.res.content_type = "text/javascript"
+    } else if fp.ends_with(".jpg") {
+        c.res.content_type = "image/jpeg"
+    } else if fp.ends_with(".png") {
+        c.res.content_type = "image/png"
+    } else if fp.ends_with(".svg") {
+        c.res.content_type = "image/svg+xml"
+    } else if fp.ends_with(".ttf") {
+        c.res.content_type = "font/ttf"
+    } else if fp.ends_with(".woff2") {
+        c.res.content_type = "font/woff2"
+    }
+}
+
+fn send(mut c: fiber.Ctx, data: [u8]) needs { std.sys.Net, std.sys.Clock } {
+    c.res.set("Cache-Control", "public, max-age=28800")
+    try {
+        let out = c.start_stream(.None)?
+        out.write(data)?
+        out.finish()?
+    } catch { std.sys.IoError { .. } => c.res.close = true }
+}
+
+pub fn serve(a: app.State, mut c: fiber.Ctx) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { gostd.Err } {
+    let fp = gostd.after(std.text.from_utf8_lossy(c.req.uri.path), PATH)?
+    let external = list(a, "external")
+    let assets = list(a, "assets")
+    let instance = list(a, "instance")
+
+    if external is .None && assets is .None && instance is .None {
+        set_type(mut c, fp)
+        let data = if fp.starts_with("external/") {
+            open(a, fp)?
+        } else {
+            (try open(a, "instance/$fp")).ok() ?? open(a, "assets/$fp")?
+        }
+        send(mut c, data)
+        return
+    }
+
+    let encs: Option<Vec<str>> = .None
+    if fp.starts_with("external/") {
+        encs = encodings(external ?? "", gostd.sub(fp, 9, fp.len()))
+    } else {
+        encs = encodings(instance ?? "", fp)
+        if encs is .Some(_) {
+            fp = "instance/$fp"
+        } else {
+            encs = encodings(assets ?? "", fp)
+            fp = "assets/$fp"
+        }
+    }
+    let .Some(l) = encs else { fail gostd.err("Not Found") }
+    set_type(mut c, fp)
+
+    let ae = c.header("Accept-Encoding")
+    for e in l {
+        if ae == "*" || ae.contains(e) {
+            c.res.content_encoding = e.clone()
+            fp = "$fp.$e"
+            break
+        }
+    }
+    send(mut c, open(a, fp)?)
+}

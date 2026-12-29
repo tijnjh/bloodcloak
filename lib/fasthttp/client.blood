@@ -1,0 +1,169 @@
+namespace fasthttp
+
+// the client side of fasthttp: a request, a buffered response and a streamed response
+
+pub struct Request {
+    pub method: http.Method = .Get,
+    pub uri: URI = URI {},
+    pub headers: Vec<(str, str)> = [],
+    pub body: Vec<u8> = [],
+}
+
+pub struct Response {
+    pub status: u32 = 0,
+    // names in the canonical form: Content-Type
+    pub headers: Vec<(str, str)> = [],
+    pub body: Vec<u8> = [],
+}
+
+const MAX_BODY: u64 = 64 * 1024 * 1024
+const MAX_INFLATED: u64 = 256 * 1024 * 1024
+
+pub fn Request.set(mut r: Request, name: str, value: str) { r.headers.push((name.clone(), value.clone())) }
+
+// canonical = normalizeHeaderKey
+pub fn canonical(name: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(name.len())
+    let up = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if up && c >= 'a' && c <= 'z' {
+            c -= 32
+        } else if !up && c >= 'A' && c <= 'Z' {
+            c += 32
+        }
+        up = c == '-'
+        o.push_byte(c)
+    }
+    o.to_str() ?? name
+}
+
+fn find_header(h: Vec<(str, str)>, name: str) -> str {
+    for (n, v) in h {
+        if n == name { return v.clone() }
+    }
+    ""
+}
+
+pub fn Response.header(r: Response, name: str) -> str { find_header(r.headers, name) }
+
+fn Request.build(r: Request) -> http.ClientRequest fails { gostd.Err } {
+    let c = http.ClientRequest.new(r.method, r.uri.client_url())
+    for (n, v) in r.headers {
+        c = try { c.with_header(n, v)? } catch { _ => fail gostd.err("invalid header") }
+    }
+    if r.body.len() != 0 { c = c.with_bytes_body(r.body.clone()) }
+    c
+}
+
+fn convert_headers(h: http.ClientHeaders) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for e in h.entries() {
+        out.push((canonical(e.name), std.text.from_utf8_lossy(e.value)))
+    }
+    out
+}
+
+pub fn do_request(r: Request) -> Response needs { http.Client } fails { gostd.Err, http.ClientError } {
+    let c = r.build()?.with_max_response_bytes(MAX_BODY)
+    let res = http.Client.execute(c)?
+    Response { status: res.status.to_u32(), headers: convert_headers(res.headers), body: res.body.clone() }
+}
+
+fn again(e: http.ClientError) -> bool {
+    match e {
+        .Request { kind, .. } => kind is .Timeout { .. } || kind is .Transport { .. },
+        _ => false,
+    }
+}
+
+// do_with_retry retries only the errors of an idle connection that the peer closed, and timeouts
+pub fn do_with_retry(r: Request) -> Response needs { http.Client } fails { gostd.Err } {
+    retry(r, false)?
+}
+
+// just retry any kind of errors, why not
+pub fn do_with_retry_all(r: Request) -> Response needs { http.Client } fails { gostd.Err } {
+    retry(r, true)?
+}
+
+fn retry(r: Request, all: bool) -> Response needs { http.Client } fails { gostd.Err } {
+    let last = ""
+    for _ in 0..10 {
+        try { return do_request(r)? } catch {
+            gostd.Err { msg, detailed } => fail gostd.Err { msg, detailed },
+            e => {
+                last = e.describe()
+                if !all && !again(e) { fail gostd.err(last) }
+            }
+        }
+    }
+    fail gostd.err(last)
+}
+
+pub struct BadEncoding { }
+
+pub fn uncompress(encoding: str, body: [u8]) -> Vec<u8> fails { BadEncoding } {
+    try {
+        match encoding {
+            "" => body.to_vec(),
+            "gzip" => std.compress.gzip.decompress(body, MAX_INFLATED)?,
+            "deflate" => std.compress.deflate.inflate_zlib(body, std.compress.deflate.Options {})?,
+            "br" => brotli.decompress(body, MAX_INFLATED)?,
+            "zstd" => std.compress.zstd.decompress(body, MAX_INFLATED)?,
+            _ => fail BadEncoding {},
+        }
+    } catch { _ => fail BadEncoding {} }
+}
+
+// data = BodyUncompressed, or the raw body if that fails
+pub fn Response.data(r: Response) -> Vec<u8> {
+    try { uncompress(r.header("Content-Encoding"), r.body)? } catch { BadEncoding { .. } => r.body.clone() }
+}
+
+// Opened is a response whose body is still on the wire
+pub linear struct Opened {
+    pub status: u32,
+    pub headers: Vec<(str, str)>,
+    pub body: http.BodyHandle,
+}
+
+pub fn Opened.header(r: Opened, name: str) -> str { find_header(r.headers, name) }
+
+pub fn open(r: Request) -> Opened needs { http.Client } fails { gostd.Err } {
+    let last = ""
+    for _ in 0..10 {
+        try {
+            let c = r.build()?.with_timeout(http.ClientTimeout.streaming())
+            let (status, headers, body) = http.Client.open(c)?.into_parts()
+            return Opened { status: status.to_u32(), headers: convert_headers(headers), body: move body }
+        } catch {
+            gostd.Err { msg, detailed } => fail gostd.Err { msg, detailed },
+            e => {
+                last = e.describe()
+                if !again(e) { fail gostd.err(last) }
+            }
+        }
+    }
+    fail gostd.err(last)
+}
+
+// read gives the next part, or .None at the end
+pub fn Opened.read(mut r: Opened) -> Option<Vec<u8>> needs { http.Client } fails { gostd.Err } {
+    loop {
+        let c = try { http.Client.read_body(mut r.body, 65_536)? } catch { e => fail gostd.err(e.describe()) }
+        if c.data.len() != 0 { return .Some(c.data.clone()) }
+        if c.done { return .None }
+    }
+}
+
+pub fn Opened.close(move r: Opened) needs { http.Client } {
+    let Opened { body, .. } = move r
+    http.Client.close_body_quiet(move body)
+}
+
+pub fn Opened.read_all(mut r: Opened) -> Vec<u8> needs { http.Client } fails { gostd.Err } {
+    let o: Vec<u8> = []
+    while r.read()? is .Some(d) { o.append_copy(d) }
+    o
+}

@@ -1,0 +1,108 @@
+namespace instances
+
+pub struct JSONInstance {
+    pub url: str = "",
+    pub url_host: str = "",
+    pub onion: str = "",
+    pub i2p: str = "",
+    pub i2pa: str = "",
+    pub i2pah: str = "",
+    pub ygg: str = "",
+    pub ygg_d: str = "",
+    pub ygg_a: str = "",
+    // Settings
+    pub commit: str = "",
+    pub repo: str = "",
+    pub proxy_images: bool = false,
+    pub proxy_streams: bool = false,
+    pub restream: bool = false,
+    pub get_web_profiles: bool = false,
+    pub enable_api: bool = false,
+    // Status
+    pub error: str = "",
+    pub skipped_resolve: bool = false,
+    // Host
+    pub ip: str = "",
+    pub organisation: str = "",
+    pub asn: str = "",
+    pub country: str = "",
+    pub anycast: bool = false,
+}
+
+fn decode(c: std.json.Cursor) -> JSONInstance fails { std.json.Bad } {
+    let i = JSONInstance {}
+    if gostd.json.is_null(c)? { return i }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        let v = f.value
+        if gostd.json.is_null(v)? { continue }
+        if gostd.json.key_is(f, "URL") { i.url = gostd.json.text(v)? }
+        else if gostd.json.key_is(f, "Onion") { i.onion = gostd.json.text(v)? }
+        else if gostd.json.key_is(f, "I2P") { i.i2p = gostd.json.text(v)? }
+        else if gostd.json.key_is(f, "I2PA") { i.i2pa = gostd.json.text(v)? }
+        else if gostd.json.key_is(f, "I2PAH") { i.i2pah = gostd.json.text(v)? }
+        else if gostd.json.key_is(f, "Ygg") { i.ygg = gostd.json.text(v)? }
+        else if gostd.json.key_is(f, "YggD") { i.ygg_d = gostd.json.text(v)? }
+        else if gostd.json.key_is(f, "YggA") { i.ygg_a = gostd.json.text(v)? }
+        else if gostd.json.key_is(f, "Settings") {
+            let o = v
+            while o.next_field()? is .Some(g) {
+                let w = g.value
+                if gostd.json.key_is(g, "Commit") { i.commit = gostd.json.text(w)? }
+                else if gostd.json.key_is(g, "Repo") { i.repo = gostd.json.text(w)? }
+                else if gostd.json.key_is(g, "ProxyImages") { i.proxy_images = gostd.json.boolean(w)? }
+                else if gostd.json.key_is(g, "ProxyStreams") { i.proxy_streams = gostd.json.boolean(w)? }
+                else if gostd.json.key_is(g, "Restream") { i.restream = gostd.json.boolean(w)? }
+                else if gostd.json.key_is(g, "GetWebProfiles") { i.get_web_profiles = gostd.json.boolean(w)? }
+                else if gostd.json.key_is(g, "EnableAPI") { i.enable_api = gostd.json.boolean(w)? }
+            }
+        }
+        else if gostd.json.key_is(f, "Status") {
+            let o = v
+            while o.next_field()? is .Some(g) {
+                if gostd.json.key_is(g, "Error") { i.error = gostd.json.text(g.value)? }
+                else if gostd.json.key_is(g, "SkippedResolve") { i.skipped_resolve = gostd.json.boolean(g.value)? }
+            }
+        }
+        else if gostd.json.key_is(f, "Host") {
+            let o = v
+            while o.next_field()? is .Some(g) {
+                let w = g.value
+                if gostd.json.key_is(g, "IP") { i.ip = gostd.json.text(w)? }
+                else if gostd.json.key_is(g, "Organisation") { i.organisation = gostd.json.text(w)? }
+                else if gostd.json.key_is(g, "ASN") { i.asn = gostd.json.text(w)? }
+                else if gostd.json.key_is(g, "Country") { i.country = gostd.json.text(w)? }
+                else if gostd.json.key_is(g, "Anycast") { i.anycast = gostd.json.boolean(w)? }
+            }
+        }
+    }
+    i
+}
+
+pub fn fetch(a: app.State) needs { http.Client } fails { gostd.Err } {
+    let uri = try { fasthttp.URI.parse_str(a.cfg.fetch_instances_from)? } catch { fasthttp.InvalidUri { msg } => fail gostd.err(msg) }
+    let req = fasthttp.Request { uri: move uri }
+    req.set("User-Agent", "Mozilla/5.0 (bloodcloak)")
+    req.set("Accept-Encoding", "gzip, deflate, br, zstd")
+    let resp = fasthttp.do_with_retry_all(req)?
+
+    let l2: Vec<JSONInstance> = []
+    try {
+        let it = std.json.Cursor.new(resp.data())
+        while it.next_elem()? is .Some(e) {
+            let i = decode(e)?
+            i.url_host = try { fasthttp.URI.parse_str(i.url)?.host } catch { fasthttp.InvalidUri { .. } => continue }
+            if a.cfg.ignore_instances.contains(i.url_host) || a.cfg.recommended_instances.contains(i.url_host) { continue }
+            l2.push(move i)
+        }
+    } catch { std.json.Bad { .. } => fail gostd.err("invalid JSON") }
+    std.sync.Shared.with_mutex(a.instances, { mut l => l = l2.clone() })
+}
+
+// check_source stops the start if FetchInstancesFrom is not usable
+pub fn check_source(c: cfg.Config) fails { gostd.Err } {
+    let host = try { fasthttp.URI.parse_str(c.fetch_instances_from)?.host } catch { fasthttp.InvalidUri { .. } => "" }
+    if host == "" { fail gostd.err("FetchInstancesFrom: ${std.text.fmt_quoted(c.fetch_instances_from)} is not a valid URL") }
+}
+
+pub fn list(a: app.State) -> Vec<JSONInstance> { std.sync.Shared.with_mutex(a.instances, { mut l => l.clone() }) }

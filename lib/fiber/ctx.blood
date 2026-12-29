@@ -1,0 +1,260 @@
+namespace fiber
+
+// the part of gofiber/fiber and fasthttp that soundcloak uses: request, response and context
+
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct Request {
+    pub method: str = "GET",
+    pub uri: fasthttp.URI = fasthttp.URI {},
+    pub headers: Vec<Header> = [],
+    pub body: Vec<u8> = [],
+    pub close: bool = false,
+}
+
+pub struct Response {
+    pub status: u32 = 200,
+    pub server: str = "",
+    pub content_type: str = "",
+    pub content_encoding: str = "",
+    pub headers: Vec<Header> = [],
+    pub cookies: Vec<str> = [],
+    pub body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    // the handler already sent the head and the body
+    pub sent: bool = false,
+    pub close: bool = false,
+}
+
+pub struct Ctx {
+    pub req: Request,
+    pub res: Response,
+    // the path after the clean-up of fiber, with the original case
+    pub path: str = "",
+    pub params: Vec<Header> = [],
+    pub fd: i32 = -1,
+    // the peer is a trusted proxy, or the check is off
+    pub trusted: bool = false,
+}
+
+pub fn Request.header(r: Request, name: str) -> str {
+    for h in r.headers {
+        if std.text.eq_ignore_ascii_case(h.name, name) { return h.value.clone() }
+    }
+    ""
+}
+
+pub fn Ctx.header(c: Ctx, name: str) -> str { c.req.header(name) }
+
+pub fn Ctx.param(c: Ctx, name: str) -> str {
+    for p in c.params {
+        if p.name == name { return p.value.clone() }
+    }
+    ""
+}
+
+// peek = QueryArgs().Peek. Go parses the arguments here and later writes them again,
+// so the query text of the URI changes too
+pub fn Ctx.peek(mut c: Ctx, key: str) -> str {
+    c.req.uri.query_touched = true
+    c.req.uri.query_args.peek(key)
+}
+
+// query = fiber.Ctx.Query with a default for an empty value
+pub fn Ctx.query(mut c: Ctx, key: str, default: str) -> str {
+    let v = c.peek(key)
+    if v == "" { default.clone() } else { v }
+}
+
+pub fn Response.set(mut r: Response, name: str, value: str) {
+    if name == "Content-Type" {
+        r.content_type = value.clone()
+        return
+    }
+    for h in mut r.headers {
+        if h.name == name {
+            h.value = value.clone()
+            return
+        }
+    }
+    r.headers.push(Header { name: name.clone(), value: value.clone() })
+}
+
+pub fn Response.get(r: Response, name: str) -> str {
+    for h in r.headers {
+        if h.name == name { return h.value.clone() }
+    }
+    ""
+}
+
+pub fn Response.reset(mut r: Response) { r = Response {} }
+
+pub fn status_text(s: u32) -> str {
+    match s {
+        200 => "OK", 201 => "Created", 202 => "Accepted", 203 => "Non-Authoritative Information", 204 => "No Content",
+        205 => "Reset Content", 206 => "Partial Content", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other",
+        304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect", 400 => "Bad Request",
+        401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+        406 => "Not Acceptable", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 411 => "Length Required",
+        412 => "Precondition Failed", 413 => "Request Entity Too Large", 414 => "Request URI Too Long",
+        415 => "Unsupported Media Type", 416 => "Requested Range Not Satisfiable", 417 => "Expectation Failed",
+        418 => "I'm a teapot", 421 => "Misdirected Request", 422 => "Unprocessable Entity", 429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large", 451 => "Unavailable For Legal Reasons", 500 => "Internal Server Error",
+        501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout",
+        _ => "Unknown Status Code",
+    }
+}
+
+// send_status = Ctx.SendStatus
+pub fn Ctx.send_status(mut c: Ctx, status: u32) {
+    c.res.status = status
+    if c.res.body.is_empty() { c.res.body.push_str(status_text(status)) }
+}
+
+pub fn Ctx.send_str(mut c: Ctx, s: str) {
+    c.res.body.clear()
+    c.res.body.push_str(s)
+}
+
+// redirect = Ctx.Redirect().To, which escapes the bytes that a Location cannot hold
+pub fn Ctx.redirect(mut c: Ctx, status: u32, to: str) {
+    let o = std.bytes.Bytes.with_capacity(to.len())
+    for i in 0..to.len() {
+        let b = to.byte(i)
+        if b <= 0x20 || b >= 0x7f || b == '"' || b == '<' || b == '>' {
+            fasthttp.push_escaped(mut o, b)
+        } else {
+            o.push_byte(b)
+        }
+    }
+    c.res.status = status
+    c.res.set("Location", o.to_str() ?? "")
+}
+
+fn last_forwarded(v: str) -> str {
+    let at = gostd.index(v, ",") ?? v.len()
+    gostd.sub(v, 0, at).trim()
+}
+
+// base_url = Ctx.BaseURL. the X-Forwarded headers count only for a trusted proxy
+pub fn Ctx.base_url(c: Ctx) -> str {
+    let scheme = "http"
+    let host = c.req.uri.host.clone()
+    if c.trusted {
+        for h in c.req.headers {
+            let n = gostd.lower(h.name)
+            if n == "x-forwarded-proto" || n == "x-forwarded-protocol" {
+                scheme = gostd.lower(last_forwarded(h.value))
+            } else if n == "x-forwarded-ssl" && h.value == "on" {
+                scheme = "https"
+            } else if n == "x-url-scheme" {
+                scheme = gostd.lower(h.value)
+            }
+        }
+        let fh = c.header("X-Forwarded-Host")
+        if fh != "" { host = last_forwarded(fh) }
+    }
+    "$scheme://$host"
+}
+
+const DAYS: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+fn two(v: i64) -> str { "${v / 10}${v % 10}" }
+
+// http_date gives the date for a header from seconds since 1970
+pub fn http_date(secs: i64) -> str {
+    let days = secs / 86_400
+    let s = secs % 86_400
+    let z = days + 719_468
+    let era = z / 146_097
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    "${DAYS[((days + 4) % 7).to_u64()]}, ${two(d)} ${MONTHS[(m - 1).to_u64()]} $y ${two(s / 3600)}:${two(s / 60 % 60)}:${two(s % 60)} GMT"
+}
+
+pub fn now_secs() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+// push_head writes the response head in the order of fasthttp. length .None means chunked
+fn push_head(c: Ctx, mut o: std.bytes.Bytes, length: Option<u64>) needs { std.sys.Clock } {
+    let r = c.res
+    o.push_str("HTTP/1.1 ${r.status} ${status_text(r.status)}\r\n")
+    if r.server != "" { o.push_str("Server: ${r.server}\r\n") }
+    o.push_str("Date: ${http_date(now_secs())}\r\n")
+    let no_body = length is .Some(0)
+    if r.content_type != "" {
+        o.push_str("Content-Type: ${r.content_type}\r\n")
+    } else if !no_body {
+        o.push_str("Content-Type: text/plain; charset=utf-8\r\n")
+    }
+    if r.content_encoding != "" { o.push_str("Content-Encoding: ${r.content_encoding}\r\n") }
+    if length is .Some(n) {
+        if r.status != 204 && r.status != 304 && r.status >= 200 { o.push_str("Content-Length: $n\r\n") }
+    }
+    for h in r.headers { o.push_str("${h.name}: ${h.value}\r\n") }
+    if length is .None { o.push_str("Transfer-Encoding: chunked\r\n") }
+    for k in r.cookies { o.push_str("Set-Cookie: $k\r\n") }
+    if r.close { o.push_str("Connection: close\r\n") }
+    o.push_str("\r\n")
+}
+
+// send_raw writes to the socket of the context
+fn send_raw(fd: i32, b: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    let f = std.os.from_raw(fd)
+    let r = try { std.sys.Net.send(f, b)? }
+    let _ = std.os.into_raw(move f)
+    r?
+}
+
+pub fn Ctx.is_head(c: Ctx) -> bool { c.req.method == "HEAD" }
+
+// flush sends a buffered response
+pub fn Ctx.flush(mut c: Ctx) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if c.res.sent { return }
+    c.res.sent = true
+    let o = std.bytes.Bytes.with_capacity(c.res.body.len() + 512)
+    push_head(c, mut o, .Some(c.res.body.len()))
+    if !c.is_head() { o.push_bytes(c.res.body.view_of()) }
+    send_raw(c.fd, o.view_of())?
+}
+
+// Stream writes a body whose parts arrive one by one
+pub struct Stream {
+    fd: i32,
+    chunked: bool,
+    head_only: bool,
+}
+
+// start_stream sends the head now. length .None gives a chunked body
+pub fn Ctx.start_stream(mut c: Ctx, length: Option<u64>) -> Stream needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    c.res.sent = true
+    let o = std.bytes.Bytes.with_capacity(1024)
+    push_head(c, mut o, length)
+    send_raw(c.fd, o.view_of())?
+    Stream { fd: c.fd, chunked: length is .None, head_only: c.is_head() }
+}
+
+pub fn Stream.write(s: Stream, b: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    if s.head_only || b.len() == 0 { return }
+    if !s.chunked {
+        send_raw(s.fd, b)?
+        return
+    }
+    let o = std.bytes.Bytes.with_capacity(b.len() + 16)
+    o.push_hex(b.len(), 1, .Lower)
+    o.push_str("\r\n")
+    o.push_bytes(b)
+    o.push_str("\r\n")
+    send_raw(s.fd, o.view_of())?
+}
+
+pub fn Stream.finish(s: Stream) needs { std.sys.Net } fails { std.sys.IoError } {
+    if s.chunked && !s.head_only { send_raw(s.fd, b"0\r\n\r\n")? }
+}

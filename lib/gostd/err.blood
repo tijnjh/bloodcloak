@@ -1,0 +1,20 @@
+namespace gostd
+
+// Err is the one error type of the handlers. detailed is the StatusCode of sc.DetailedError
+pub struct Err {
+    pub msg: str,
+    pub detailed: Option<u32> = .None,
+}
+
+pub fn err(msg: str) -> Err { Err { msg: msg.clone() } }
+
+// the Go runtime errors that the recover middleware shows on the error page
+pub fn nil_deref() -> Err { err("runtime error: invalid memory address or nil pointer dereference") }
+
+pub fn bad_slice(from: u64, to: u64) -> Err { err("runtime error: slice bounds out of range [$from:$to]") }
+
+// after = s[n:], with the Go panic as an error
+pub fn after(s: str, n: u64) -> str fails { Err } {
+    if n > s.len() { fail bad_slice(n, s.len()) }
+    sub(s, n, s.len())
+}

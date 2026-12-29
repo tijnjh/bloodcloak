@@ -1,0 +1,198 @@
+namespace cfg
+
+// seems soundcloud has 4 of these (i1, i2, i3, i4)
+// they point to the same ip from my observations, and they all serve the same files
+pub const IMAGE_CDN: str = "i1.sndcdn.com"
+pub const HLS_CDN: str = "cf-hls-media.sndcdn.com"
+pub const HLS_AAC_CDN: str = "playback.media-streaming.soundcloud.cloud"
+
+// choose best for the conditions =>
+// if policy snip => restream/progressive only
+// else if policy block => geoblocked
+// else if drm => hls.js only
+// else restream/progressive audio element, js replaces with hls.js if possible
+pub const AUTO_PLAYER: str = "auto"
+// Downloads the HLS stream on the backend, and restreams it to frontend as a file.
+// If requested MP3 preset, it uses Progressive protocol (so just proxying a file, maybe adding metadata if you need it)
+// Requires no JS, but less stable client-side (browser likes to randomly unload the audio if you listen to shit on repeat xd)
+pub const RESTREAM_PLAYER: str = "restream"
+// Downloads the HLS stream on the frontend (proxying can be enabled). Requires JS, more stable client-side
+pub const HLS_PLAYER: str = "hls"
+// Just proxies the file given from Progressive stream, only available when restream is not, also just MP3 preset
+pub const PROGRESSIVE_PLAYER: str = "progressive"
+// Disables the song player
+pub const NONE_PLAYER: str = "none"
+
+// Just plays every song in order, one after another
+pub const AUTOPLAY_NORMAL: str = "normal"
+// Randomly selects a song to play from the playlist
+pub const AUTOPLAY_RANDOM: str = "random"
+
+// DEPRECATED choose best for quality/size (AudioAAC over AudioOpus over AudioMP3)
+pub const AUDIO_BEST: str = "best"
+// 256kbps m4a AAC audio, you need account with subscription (fallback to AudioAAC, AudioMP3 or AudioAACLQ if unavailable)
+pub const AUDIO_AAC_HQ: str = "aac_hq"
+// 160kbps m4a AAC audio, often available (fallback to AudioAACHQ, AudioMP3 or AudioAACLQ if unavailable)
+pub const AUDIO_AAC: str = "aac"
+// DEPRECATED THEY REMOVED ALL OPUS ENCODING 72kbps ogg opus audio, usually available 0% of the time (fallback to AudioMP3 if unavailable)
+pub const AUDIO_OPUS: str = "opus"
+// 128kbps mp3 audio, mostly removed from sc, except some older tracks and 30s previews (fallback to AudioAACHQ, AudioAAC or AudioAACLQ if unavailable)
+pub const AUDIO_MP3: str = "mpeg"
+// 96kbps m4a AAC audio, most recently added (fallback to AudioMP3, AudioAAC or AudioAACHQ if unavailable)
+pub const AUDIO_AAC_LQ: str = "aac_lq"
+
+// Preferences with every default applied: no field is absent
+pub struct Preferences {
+    pub player: str = "",
+    pub proxy_streams: bool = false,
+    pub fully_preload_track: bool = false,
+    pub proxy_images: bool = false,
+    pub parse_descriptions: bool = false,
+    pub autoplay_next_track: bool = false,
+    pub autoplay_next_related_track: bool = false,
+    pub default_autoplay_mode: str = "",
+    pub hls_audio: str = "",
+    pub restream_audio: str = "",
+    pub progressive_audio: str = "",
+    pub download_audio: str = "",
+    pub show_audio: bool = false,
+    pub search_suggestions: bool = false,
+    pub keep_player_focus: bool = false,
+    pub waveform: bool = false,
+    pub drm: bool = false,
+}
+
+// LoadedPreferences comes from a cookie, a file or the environment. the Go type has pointers here
+pub struct LoadedPreferences {
+    pub player: Option<str> = .None,
+    pub proxy_streams: Option<bool> = .None,
+    pub fully_preload_track: Option<bool> = .None,
+    pub proxy_images: Option<bool> = .None,
+    pub parse_descriptions: Option<bool> = .None,
+    pub autoplay_next_track: Option<bool> = .None,
+    pub autoplay_next_related_track: Option<bool> = .None,
+    pub default_autoplay_mode: Option<str> = .None,
+    pub hls_audio: Option<str> = .None,
+    pub restream_audio: Option<str> = .None,
+    pub progressive_audio: Option<str> = .None,
+    pub download_audio: Option<str> = .None,
+    pub show_audio: Option<bool> = .None,
+    pub search_suggestions: Option<bool> = .None,
+    pub keep_player_focus: Option<bool> = .None,
+    pub waveform: Option<bool> = .None,
+    pub drm: Option<bool> = .None,
+}
+
+pub fn LoadedPreferences.decode(c: std.json.Cursor) -> LoadedPreferences fails { std.json.Bad } {
+    let p = LoadedPreferences {}
+    p.decode_into(c)?
+    p
+}
+
+// decode_into keeps the fields before an error, as in Go
+pub fn LoadedPreferences.decode_into(mut p: LoadedPreferences, c: std.json.Cursor) fails { std.json.Bad } {
+    if gostd.json.is_null(c)? { return }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        let v = f.value
+        if gostd.json.is_null(v)? { continue }
+        if gostd.json.key_is(f, "Player") { p.player = .Some(v.as_str()?) }
+        else if gostd.json.key_is(f, "ProxyStreams") { p.proxy_streams = .Some(v.as_bool()?) }
+        else if gostd.json.key_is(f, "FullyPreloadTrack") { p.fully_preload_track = .Some(v.as_bool()?) }
+        else if gostd.json.key_is(f, "ProxyImages") { p.proxy_images = .Some(v.as_bool()?) }
+        else if gostd.json.key_is(f, "ParseDescriptions") { p.parse_descriptions = .Some(v.as_bool()?) }
+        else if gostd.json.key_is(f, "AutoplayNextTrack") { p.autoplay_next_track = .Some(v.as_bool()?) }
+        else if gostd.json.key_is(f, "AutoplayNextRelatedTrack") { p.autoplay_next_related_track = .Some(v.as_bool()?) }
+        else if gostd.json.key_is(f, "DefaultAutoplayMode") { p.default_autoplay_mode = .Some(v.as_str()?) }
+        else if gostd.json.key_is(f, "HLSAudio") { p.hls_audio = .Some(v.as_str()?) }
+        else if gostd.json.key_is(f, "RestreamAudio") { p.restream_audio = .Some(v.as_str()?) }
+        else if gostd.json.key_is(f, "ProgressiveAudio") { p.progressive_audio = .Some(v.as_str()?) }
+        else if gostd.json.key_is(f, "DownloadAudio") { p.download_audio = .Some(v.as_str()?) }
+        else if gostd.json.key_is(f, "ShowAudio") { p.show_audio = .Some(v.as_bool()?) }
+        else if gostd.json.key_is(f, "SearchSuggestions") { p.search_suggestions = .Some(v.as_bool()?) }
+        else if gostd.json.key_is(f, "KeepPlayerFocus") { p.keep_player_focus = .Some(v.as_bool()?) }
+        else if gostd.json.key_is(f, "Waveform") { p.waveform = .Some(v.as_bool()?) }
+        else if gostd.json.key_is(f, "DRM") { p.drm = .Some(v.as_bool()?) }
+    }
+}
+
+// push_json = json.Marshal(Preferences)
+pub fn Preferences.push_json(p: Preferences, mut o: std.bytes.Bytes) {
+    o.push_str("{\"Player\":")
+    gostd.json.push_string(mut o, p.player)
+    o.push_str(",\"ProxyStreams\":${p.proxy_streams}")
+    o.push_str(",\"FullyPreloadTrack\":${p.fully_preload_track}")
+    o.push_str(",\"ProxyImages\":${p.proxy_images}")
+    o.push_str(",\"ParseDescriptions\":${p.parse_descriptions}")
+    o.push_str(",\"AutoplayNextTrack\":${p.autoplay_next_track}")
+    o.push_str(",\"AutoplayNextRelatedTrack\":${p.autoplay_next_related_track}")
+    o.push_str(",\"DefaultAutoplayMode\":")
+    gostd.json.push_string(mut o, p.default_autoplay_mode)
+    o.push_str(",\"HLSAudio\":")
+    gostd.json.push_string(mut o, p.hls_audio)
+    o.push_str(",\"RestreamAudio\":")
+    gostd.json.push_string(mut o, p.restream_audio)
+    o.push_str(",\"ProgressiveAudio\":")
+    gostd.json.push_string(mut o, p.progressive_audio)
+    o.push_str(",\"DownloadAudio\":")
+    gostd.json.push_string(mut o, p.download_audio)
+    o.push_str(",\"ShowAudio\":${p.show_audio}")
+    o.push_str(",\"SearchSuggestions\":${p.search_suggestions}")
+    o.push_str(",\"KeepPlayerFocus\":${p.keep_player_focus}")
+    o.push_str(",\"Waveform\":${p.waveform}")
+    o.push_str(",\"DRM\":${p.drm}")
+    o.push_byte('}')
+}
+
+fn deprecated(name: str, instead: str) needs { std.sys.Stdio } {
+    misc.println("\"$name\" audio preset has been deprecated, please change it in your config. Interpreting it as \"$instead\"")
+}
+
+// migrate_audio interprets the deprecated presets of the config file
+fn migrate_audio(v: str, opus: bool) -> str needs { std.sys.Stdio } {
+    if v == AUDIO_BEST {
+        deprecated("best", "aac")
+        return AUDIO_AAC
+    }
+    if opus && v == AUDIO_OPUS {
+        deprecated("opus", "aac_lq")
+        return AUDIO_AAC_LQ
+    }
+    v.clone()
+}
+
+// load_default_preferences runs after all other settings, so proxy_streams and proxy_images are final
+pub fn load_default_preferences(mut c: Config, loaded: LoadedPreferences) needs { std.sys.Stdio } {
+    c.default_preferences = Preferences {
+        player: loaded.player.clone() ?? AUTO_PLAYER,
+        proxy_streams: loaded.proxy_streams ?? c.proxy_streams,
+        fully_preload_track: loaded.fully_preload_track ?? false,
+        proxy_images: loaded.proxy_images ?? c.proxy_images,
+        parse_descriptions: loaded.parse_descriptions ?? true,
+        autoplay_next_track: loaded.autoplay_next_track ?? false,
+        autoplay_next_related_track: loaded.autoplay_next_related_track ?? false,
+        default_autoplay_mode: loaded.default_autoplay_mode.clone() ?? AUTOPLAY_NORMAL,
+        hls_audio: migrate_audio(loaded.hls_audio.clone() ?? AUDIO_AAC, false),
+        restream_audio: migrate_audio(loaded.restream_audio.clone() ?? AUDIO_AAC, true),
+        progressive_audio: loaded.progressive_audio.clone() ?? AUDIO_MP3,
+        download_audio: migrate_audio(loaded.download_audio.clone() ?? AUDIO_AAC, true),
+        show_audio: loaded.show_audio ?? false,
+        search_suggestions: loaded.search_suggestions ?? false,
+        keep_player_focus: loaded.keep_player_focus ?? false,
+        waveform: loaded.waveform ?? true,
+        drm: loaded.drm ?? false,
+    }
+}
+
+// load_commit = func init(): makes the commit URL from the repo URL
+fn load_commit(mut c: Config) {
+    if c.repo == "unknown" { return }
+    if !c.repo.starts_with("http") {
+        let at = gostd.index(c.repo, "@") ?? 0
+        c.repo = "https://${gostd.sub(c.repo, at + 1, c.repo.len()).replace(":", "/")}"
+    } else if c.repo.ends_with("/") {
+        c.repo = gostd.sub(c.repo, 0, c.repo.len() - 1)
+    }
+    if c.repo.ends_with(".git") { c.repo = gostd.sub(c.repo, 0, c.repo.len() - 4) }
+    c.commit_url = "${c.repo}/commit/${c.commit}"
+}

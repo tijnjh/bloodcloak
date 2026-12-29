@@ -1,0 +1,47 @@
+namespace sc
+
+// Functions/structures related to featured/suggested content
+
+pub struct Selection {
+    pub title: str = "",
+    pub kind: str = "", // should always be "selection"!
+    pub items: Paginated<UserPlaylistTrack> = Paginated {}, // ?? why
+}
+
+impl Decode for Selection {
+    fn decode(c: std.json.Cursor) -> Selection fails { std.json.Bad } {
+        let s = Selection {}
+        if gostd.json.is_null(c)? { return s }
+        let it = c
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("title") { s.title = gostd.json.text(f.value)? }
+            else if f.key_eq("kind") { s.kind = gostd.json.text(f.value)? }
+            else if f.key_eq("items") && !gostd.json.is_null(f.value)? { s.items.unmarshal(f.value)? }
+        }
+        s
+    }
+}
+
+fn selections(a: app.State, prefs: cfg.Preferences, path: str) -> Paginated<Selection> needs { http.Client } fails { gostd.Err } {
+    let uri = base_uri(path)
+    uri.set_arg("limit", "20")
+
+    // There is no pagination
+    let p: Paginated<Selection> = fetch_page(a, uri, false)?
+    for t in mut p.collection { t.fix(a, prefs) }
+    p
+}
+
+// "discover playlists"
+pub fn get_mixed_selections(a: app.State, prefs: cfg.Preferences) -> Paginated<Selection> needs { http.Client } fails { gostd.Err } {
+    selections(a, prefs, "/mixed-selections")?
+}
+
+// "charts"
+pub fn get_chart_selections(a: app.State, prefs: cfg.Preferences) -> Paginated<Selection> needs { http.Client } fails { gostd.Err } {
+    selections(a, prefs, "/charts/selections")?
+}
+
+pub fn Selection.fix(mut s: Selection, a: app.State, prefs: cfg.Preferences) {
+    for p in mut s.items.collection { p.fix(a, prefs) }
+}

@@ -1,0 +1,63 @@
+namespace restream
+
+// Reader downloads the parts of a playlist one after another
+struct Reader {
+    parts: Vec<str>,
+    // sent before the parts
+    leftover: std.bytes.Bytes,
+    index: u64,
+    duration: Option<u32>,
+}
+
+// fix_duration writes the duration into the mvhd box
+fn fix_duration(mut data: Vec<u8>, duration: u32) {
+    let .Some(at) = fasthttp.index_bytes(data, "mvhd", 0) else { return }
+    let shift: u32 = 256 * 256 * 256
+    for k in at + 20..at + 24 {
+        if k < data.len() { data[k] = (duration / shift % 256).to_u8() }
+        shift = std.num.max(shift / 256, 1)
+    }
+    // timescale is already 1000 in the files
+}
+
+fn fetch(a: app.State, uri: fasthttp.URI) -> fasthttp.Response needs { http.Client } fails { gostd.Err } {
+    let req = fasthttp.Request { uri: uri.clone() }
+    req.set("User-Agent", a.cfg.user_agent)
+    fasthttp.do_with_retry(req)?
+}
+
+fn fetch_str(a: app.State, uri: str) -> fasthttp.Response needs { http.Client } fails { gostd.Err } {
+    fetch(a, try { fasthttp.URI.parse_str(uri)? } catch { fasthttp.InvalidUri { msg } => fail gostd.err(msg) })?
+}
+
+fn Reader.setup(a: app.State, url: fasthttp.URI, aac: bool, duration: Option<u32>) -> Reader needs { http.Client } fails { gostd.Err } {
+    let parts: Vec<str> = []
+    let map = "#EXT-X-MAP:URI=\""
+    for s in std.text.from_utf8_lossy(fetch(a, url)?.body).split("\n") {
+        if s == "" { continue }
+        if s.starts_with("#") {
+            // #EXT-X-MAP:URI="..."
+            if aac && s.len() > map.len() && s.starts_with(map) { parts.push(gostd.sub(s, map.len(), s.len() - 1)) }
+            continue
+        }
+        parts.push(s.clone())
+    }
+    Reader { parts, leftover: std.bytes.Bytes.new(), index: 0, duration }
+}
+
+// send = c.SendStream(r)
+fn Reader.send(mut r: Reader, a: app.State, mut c: fiber.Ctx) needs { http.Client, std.sys.Net, std.sys.Clock } {
+    try {
+        let out = c.start_stream(.None)?
+        if !c.is_head() {
+            out.write(r.leftover.view_of())?
+            while r.index < r.parts.len() {
+                let data = fetch_str(a, r.parts[r.index])?.body
+                if r.index == 0 && r.duration is .Some(d) { fix_duration(mut data, d) } // I'm guessing that mvhd will always be in first part
+                out.write(data)?
+                r.index += 1
+            }
+        }
+        out.finish()?
+    } catch { _ => c.res.close = true }
+}

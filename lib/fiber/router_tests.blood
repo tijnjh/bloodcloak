@@ -1,0 +1,61 @@
+namespace fiber
+
+fn sample() -> Router {
+    let r = Router {}
+    r.get("/")
+    r.use_all("/_/static/")
+    r.post("/_/api/wv")
+    r.get("/:user/tracks")
+    r.get("/:user/:track")
+    r.get("/:user")
+    r.get("/_/api/hls/*")
+    r
+}
+
+fn found(method: str, path: str) -> str {
+    match sample().find(method, path) {
+        .Route { key, params } => {
+            let o = key.clone()
+            for p in params { o.push(" ${p.name}=${p.value}") }
+            o
+        }
+        .WrongMethod { allow } => "allow $allow",
+        .NotFound => "none",
+    }
+}
+
+test "routes match in order, without case and with a trailing slash" {
+    assert found("GET", "/") == "GET /"
+    assert found("GET", "/Ab/TRACKS/") == "GET /:user/tracks user=Ab"
+    assert found("HEAD", "/a/b") == "GET /:user/:track user=a track=b"
+    assert found("GET", "/_/api/hls/a/b") == "GET /_/api/hls/* *=a/b"
+    assert found("GET", "/_/static/x/y.css") == "USE /_/static/"
+    assert found("GET", "/a/b/c/d") == "none"
+}
+
+test "a wrong method gives the Allow header" {
+    assert found("PUT", "/a") == "allow GET, HEAD"
+    assert found("DELETE", "/a/b") == "allow GET, HEAD"
+}
+
+test "clean_path resolves dot segments" {
+    assert clean_path("/a/../b") == "/b"
+    assert clean_path("/%2e%2e/%2E%2E/etc") == "/etc"
+    assert clean_path("") == "/"
+}
+
+test "http_date gives the header format" {
+    assert http_date(0) == "Thu, 01 Jan 1970 00:00:00 GMT"
+    assert http_date(1_798_549_633) == "Tue, 29 Dec 2026 13:07:13 GMT"
+}
+
+fn ip(s: str) -> std.sys.IpAddr { std.sys.IpAddr.parse(s) ?? std.sys.IpAddr.V4(std.sys.Ipv4Addr { addr: 0 }) }
+
+test "trusted proxies are addresses or ranges" {
+    assert cidr_match("127.0.0.0/8", ip("127.9.9.9"))
+    assert !cidr_match("127.0.0.0/8", ip("128.0.0.1"))
+    assert cidr_match("10.1.2.3", ip("10.1.2.3"))
+    assert cidr_match("fd00::/8", ip("fd12::1"))
+    assert !cidr_match("::/0", ip("10.0.0.1"))
+    assert !cidr_match("bad/99", ip("10.0.0.1"))
+}

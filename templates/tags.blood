@@ -1,0 +1,92 @@
+namespace templates
+
+pub fn tags_buttons(mut o: std.bytes.Bytes, a: app.State, current: str, tag: str) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<div class=\"btns\">")
+    for b in [btn("recent tracks", "", false, false), btn("popular tracks", "/popular-tracks", false, false), btn("playlists", "/playlists", false, false)] {
+        o.push_str("<a")
+        if b.text == current {
+            o.push_str(" class=\"btn active\"")
+        } else {
+            o.push_str(" class=\"btn\" href=\"")
+            o.push_str("/tags/")
+            gostd.html.push_escape(mut o, tag)
+            gostd.html.push_escape(mut o, b.href)
+            o.push_str("\"")
+        }
+        o.push_str(">")
+        gostd.html.push_escape(mut o, b.text)
+        o.push_str("</a>")
+    }
+    o.push_str("</div>")
+}
+
+pub fn recent_tracks(mut o: std.bytes.Bytes, a: app.State, tag: str, p: sc.Paginated<sc.Track>) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<h1>Recent tracks tagged ")
+    gostd.html.push_escape(mut o, path_unescape(tag, 28, 49)?)
+    o.push_str("</h1>")
+    tags_buttons(mut o, a, "recent tracks", tag)?
+    if p.collection.is_empty() {
+        o.push_str("<p>no more tracks</p>")
+    } else {
+        for track in p.collection {
+            track_item(mut o, a, track, true, "")?
+        }
+        o.push_str(" ")
+        if p.next_href != "" {
+            o.push_str("<a class=\"btn\" href=\"")
+            o.push_str("?pagination=")
+            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 16 + tag.len())?))
+            o.push_str("\" rel=\"noreferrer\">more tracks</a>")
+        }
+    }
+}
+
+pub fn popular_tracks(mut o: std.bytes.Bytes, a: app.State, tag: str, p: sc.Paginated<sc.Track>) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<h1>Popular tracks tagged ")
+    gostd.html.push_escape(mut o, path_unescape(tag, 43, 50)?)
+    o.push_str("</h1>")
+    tags_buttons(mut o, a, "popular tracks", tag)?
+    o.push_str("<p class=\"count\">Found ")
+    o.push_str("${p.total}")
+    o.push_str(" tracks</p>")
+    if p.collection.is_empty() {
+        o.push_str("<p>no more tracks</p>")
+    } else {
+        for track in p.collection {
+            track_item(mut o, a, track, true, "")?
+        }
+        o.push_str(" ")
+        if p.next_href != "" {
+            o.push_str("<a class=\"btn\" href=\"")
+            o.push_str("?pagination=")
+            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 15)?))
+            o.push_str("\" rel=\"noreferrer\">more tracks</a>")
+        }
+    }
+}
+
+pub fn tagged_playlists(mut o: std.bytes.Bytes, a: app.State, tag: str, p: sc.Paginated<sc.Playlist>) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<h1>Playlists tagged ")
+    gostd.html.push_escape(mut o, path_unescape(tag, 61, 45)?)
+    o.push_str("</h1>")
+    tags_buttons(mut o, a, "playlists", tag)?
+    o.push_str("<p class=\"count\">Found ")
+    o.push_str("${p.total}")
+    o.push_str(" playlists</p>")
+    if p.collection.is_empty() {
+        if p.total != 0 {
+            o.push_str("<p>no more results</p>")
+        }
+    } else {
+        for playlist in p.collection {
+            playlist_item(mut o, a, playlist, true)?
+        }
+        o.push_str(" ")
+        if p.next_href != "" && p.collection.len().to_i64() != p.total {
+            o.push_str("<a class=\"btn\" href=\"")
+            o.push_str("?pagination=")
+            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 18)?))
+            o.push_str("\" rel=\"noreferrer\">more playlists</a>")
+        }
+    }
+}

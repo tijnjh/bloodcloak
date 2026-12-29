@@ -1,0 +1,356 @@
+namespace sc
+
+// Functions/structures related to users
+
+pub struct User {
+    pub avatar: str = "",
+    pub created_at: str = "",
+    pub description: str = "",
+    pub full_name: str = "",
+    pub kind: str = "", // should always be "user"!
+    pub last_modified: str = "",
+    pub permalink: str = "",
+    pub id: str = "",
+    pub username: str = "",
+    pub station: str = "",
+    pub web_profiles: Vec<Link> = [],
+    pub followers: i64 = 0,
+    pub following: i64 = 0,
+    pub liked: i64 = 0,
+    pub playlists: i64 = 0,
+    pub tracks: i64 = 0,
+    pub verified: bool = false,
+}
+
+pub struct Link {
+    pub url: str = "",
+    pub title: str = "",
+}
+
+fn decode_links(c: std.json.Cursor) -> Vec<Link> fails { std.json.Bad } {
+    let out: Vec<Link> = []
+    if gostd.json.is_null(c)? { return out }
+    let it = c
+    while it.next_elem()? is .Some(e) {
+        let l = Link {}
+        if !gostd.json.is_null(e)? {
+            let o = e
+            while o.next_field()? is .Some(f) {
+                if f.key_eq("url") { l.url = gostd.json.text(f.value)? }
+                else if f.key_eq("title") { l.title = gostd.json.text(f.value)? }
+            }
+        }
+        out.push(move l)
+    }
+    out
+}
+
+impl Decode for User {
+    fn decode(c: std.json.Cursor) -> User fails { std.json.Bad } {
+        let u = User {}
+        if gostd.json.is_null(c)? { return u }
+        let it = c
+        while it.next_field()? is .Some(f) {
+            let v = f.value
+            if gostd.json.is_null(v)? { continue }
+            if f.key_eq("avatar_url") { u.avatar = gostd.json.text(v)? }
+            else if f.key_eq("created_at") { u.created_at = gostd.json.text(v)? }
+            else if f.key_eq("description") { u.description = gostd.json.text(v)? }
+            else if f.key_eq("full_name") { u.full_name = gostd.json.text(v)? }
+            else if f.key_eq("kind") { u.kind = gostd.json.text(v)? }
+            else if f.key_eq("last_modified") { u.last_modified = gostd.json.text(v)? }
+            else if f.key_eq("permalink") { u.permalink = gostd.json.text(v)? }
+            else if f.key_eq("id") { u.id = gostd.json.number(v)? }
+            else if f.key_eq("username") { u.username = gostd.json.text(v)? }
+            else if f.key_eq("station_permalink") { u.station = gostd.json.text(v)? }
+            else if f.key_eq("followers_count") { u.followers = gostd.json.int(v)? }
+            else if f.key_eq("followings_count") { u.following = gostd.json.int(v)? }
+            else if f.key_eq("likes_count") { u.liked = gostd.json.int(v)? }
+            else if f.key_eq("playlist_count") { u.playlists = gostd.json.int(v)? }
+            else if f.key_eq("track_count") { u.tracks = gostd.json.int(v)? }
+            else if f.key_eq("verified") { u.verified = gostd.json.boolean(v)? }
+            else if gostd.json.key_is(f, "WebProfiles") { u.web_profiles = decode_links(v)? }
+        }
+        u
+    }
+}
+
+pub const TRACK_REPOST: str = "track-repost"
+pub const PLAYLIST_REPOST: str = "playlist-repost"
+
+// not worthy of its own file
+pub struct Repost {
+    pub track: Option<Track> = .None, // type == track-report
+    pub playlist: Option<Playlist> = .None, // type == playlist-repost
+    pub type_: str = "",
+}
+
+impl Decode for Repost {
+    fn decode(c: std.json.Cursor) -> Repost fails { std.json.Bad } {
+        let r = Repost {}
+        if gostd.json.is_null(c)? { return r }
+        let it = c
+        while it.next_field()? is .Some(f) {
+            if gostd.json.is_null(f.value)? { continue }
+            if gostd.json.key_is(f, "Track") { r.track = .Some(Track.decode(f.value)?) }
+            else if gostd.json.key_is(f, "Playlist") { r.playlist = .Some(Playlist.decode(f.value)?) }
+            else if gostd.json.key_is(f, "Type") { r.type_ = gostd.json.text(f.value)? }
+        }
+        r
+    }
+}
+
+fn fix_track(t: Track, a: app.State, prefs: cfg.Preferences) -> Track {
+    let n = t.clone()
+    n.fix(false)
+    n.postfix(a, prefs)
+    n
+}
+
+fn fix_playlist(p: Playlist, a: app.State, prefs: cfg.Preferences) -> Playlist {
+    let n = p.clone()
+    n.fix()
+    n.postfix(a, prefs)
+    n
+}
+
+pub fn Repost.fix(mut r: Repost, a: app.State, prefs: cfg.Preferences) {
+    if r.type_ == TRACK_REPOST {
+        if r.track is .Some(t) { r.track = .Some(fix_track(t, a, prefs)) }
+    } else if r.type_ == PLAYLIST_REPOST {
+        if r.playlist is .Some(p) { r.playlist = .Some(fix_playlist(p, a, prefs)) }
+    }
+}
+
+// same thing
+pub struct Like {
+    pub track: Option<Track> = .None,
+    pub playlist: Option<Playlist> = .None,
+}
+
+impl Decode for Like {
+    fn decode(c: std.json.Cursor) -> Like fails { std.json.Bad } {
+        let r = Repost.decode(c)?
+        Like { track: r.track.clone(), playlist: r.playlist.clone() }
+    }
+}
+
+pub fn Like.fix(mut l: Like, a: app.State, prefs: cfg.Preferences) {
+    if l.track is .Some(t) {
+        l.track = .Some(fix_track(t, a, prefs))
+    } else if l.playlist is .Some(p) {
+        l.playlist = .Some(fix_playlist(p, a, prefs))
+    }
+}
+
+pub fn get_user(a: app.State, permalink: str) -> User needs { http.Client, std.sys.Clock } fails { gostd.Err } {
+    if cache_get(a.users, permalink) is .Some(u) { return u.clone() }
+
+    let data = resolve(a, permalink)?
+    let u = try { User.decode(std.json.Cursor.new(data))? } catch { std.json.Bad { .. } => fail wrap(BAD_JSON, "resolve", 200, CAUSE_PARSE) }
+
+    if u.kind != "user" { fail err_kind_not_correct() }
+
+    if a.cfg.get_web_profiles { u.get_web_profiles(a)? }
+    u.fix(a, true)
+
+    cache_put(a.users, permalink, u, a.cfg.user_ttl)
+    u
+}
+
+fn fix_users(a: app.State, prefs: cfg.Preferences, mut l: Vec<User>) {
+    for u in mut l {
+        u.fix(a, false)
+        u.postfix(a, prefs)
+    }
+}
+
+fn user_page(a: app.State, prefs: cfg.Preferences, uri: fasthttp.URI) -> Paginated<User> needs { http.Client } fails { gostd.Err } {
+    let p: Paginated<User> = fetch_page(a, uri, true)?
+    fix_users(a, prefs, mut p.collection)
+    p
+}
+
+pub fn search_users(a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<User> needs { http.Client } fails { gostd.Err } {
+    user_page(a, prefs, base_uri_args("/search/users", args))?
+}
+
+fn User.base_uri(u: User, subpath: str, args: str) -> fasthttp.URI { base_uri_args("/users/${u.id}/$subpath", args) }
+
+pub fn User.get_tracks(u: User, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Track> needs { http.Client } fails { gostd.Err } {
+    track_page(a, prefs, u.base_uri("tracks", args))?
+}
+
+pub fn User.format_description(u: User) -> str {
+    let d = ""
+    if u.description != "" { d.push("${u.description}\n") }
+    d.push("${misc.humanize_number(u.followers)} followers | ${misc.humanize_number(u.following)} following\n")
+    d.push("${misc.humanize_number(u.tracks)} tracks | ${u.playlists} playlists")
+    d.push("\nCreated: ${misc.try_format_rfc3339(u.created_at)}\nLast modified: ${misc.try_format_rfc3339(u.last_modified)}")
+    d
+}
+
+pub fn User.format_username(u: User) -> str {
+    if u.verified { "${u.username} ☑️" } else { u.username.clone() }
+}
+
+pub fn User.fix(mut u: User, a: app.State, large: bool) {
+    u.avatar = gostd.replace_first(u.avatar, "-large.", if large { "-t500x500." } else { "-t200x200." })
+
+    // maybe hardcoding it isn't the best decision, but it should be ok
+    if u.avatar == "https://a1.sndcdn.com/images/default_avatar_large.png" { u.avatar = "" }
+
+    for l in mut u.web_profiles {
+        if textparsing.is_email(a.email, l.url) {
+            l.url = "mailto:${l.url}"
+            continue
+        }
+        let host = try { gostd.url.parse(l.url)?.host } catch { gostd.url.Error { .. } => "" }
+        if host == "soundcloud.com" || host.ends_with(".soundcloud.com") {
+            let parts: Vec<str> = []
+            let n: u64 = 0
+            for p in l.url.split("/") {
+                if n >= 3 { parts.push(p.clone()) }
+                n += 1
+            }
+            l.url = "/${std.text.join(parts, "/")}"
+            if host == "on.soundcloud.com" { l.url = "/on${l.url}" }
+        }
+    }
+}
+
+pub fn User.postfix(mut u: User, a: app.State, prefs: cfg.Preferences) {
+    if use_image_proxy(a, prefs) && u.avatar != "" { u.avatar = proxied(u.avatar) }
+}
+
+pub fn User.get_playlists(u: User, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Playlist> needs { http.Client } fails { gostd.Err } {
+    playlist_page(a, prefs, u.base_uri("playlists_without_albums", args))?
+}
+
+pub fn User.get_albums(u: User, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Playlist> needs { http.Client } fails { gostd.Err } {
+    playlist_page(a, prefs, u.base_uri("albums", args))?
+}
+
+pub fn User.get_reposts(u: User, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Repost> needs { http.Client } fails { gostd.Err } {
+    let p: Paginated<Repost> = fetch_page(a, base_uri_args("/stream/users/${u.id}/reposts", args), true)?
+    for r in mut p.collection { r.fix(a, prefs) }
+    p
+}
+
+pub fn User.get_likes(u: User, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Like> needs { http.Client } fails { gostd.Err } {
+    let p: Paginated<Like> = fetch_page(a, u.base_uri("likes", args), true)?
+    for l in mut p.collection { l.fix(a, prefs) }
+    p
+}
+
+pub fn User.get_web_profiles(mut u: User, a: app.State) needs { http.Client } fails { gostd.Err } {
+    let hi = "user.getwebprofiles"
+    let resp = fasthttp.do_with_retry(api_request(a, base_uri("/users/soundcloud:users:${u.id}/web-profiles")))?
+    if resp.status != 200 { fail d_err(hi, resp.status, CAUSE_STATUS) }
+    u.web_profiles = try { decode_links(std.json.Cursor.new(resp.data()))? } catch {
+        std.json.Bad { .. } => fail wrap(BAD_JSON, hi, resp.status, CAUSE_PARSE),
+    }
+}
+
+pub fn User.get_related(u: User, a: app.State, prefs: cfg.Preferences) -> Vec<User> needs { http.Client } fails { gostd.Err } {
+    let uri = base_uri("/users/${u.id}/relatedartists")
+    uri.set_arg("page_size", "20")
+    user_page(a, prefs, uri)?.collection
+}
+
+pub fn User.get_top_tracks(u: User, a: app.State, prefs: cfg.Preferences) -> Vec<Track> needs { http.Client } fails { gostd.Err } {
+    let uri = base_uri("/users/${u.id}/toptracks")
+    uri.set_arg("limit", "10")
+    track_page(a, prefs, uri)?.collection
+}
+
+pub fn User.get_followers(u: User, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<User> needs { http.Client } fails { gostd.Err } {
+    user_page(a, prefs, u.base_uri("followers", args))?
+}
+
+pub fn User.get_following(u: User, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<User> needs { http.Client } fails { gostd.Err } {
+    user_page(a, prefs, u.base_uri("followings", args))?
+}
+
+fn t(s: str) -> str {
+    match gostd.time.parse_rfc3339(s) {
+        .Some(v) => v.format_rfc1123z(),
+        .None => "",
+    }
+}
+
+fn omit_empty(mut o: std.bytes.Bytes, name: str, v: str) {
+    if v != "" { gostd.xml.push_elem(mut o, name, v) }
+}
+
+// the element order comes from the structs of feeds.go
+pub fn User.generate_feed(u: User, a: app.State, prefs: cfg.Preferences, base: str) -> std.bytes.Bytes needs { http.Client, std.sys.Stdio } fails { gostd.Err } {
+    let tracks = u.get_tracks(a, prefs, "limit=20")?.collection
+    let editor = "${u.username} (@${u.permalink})"
+    let build = if tracks.len() != 0 { t(tracks[0].last_modified) } else { t(u.last_modified) }
+
+    let o = std.bytes.Bytes.with_capacity(16_384)
+    o.push_str("<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel>")
+    gostd.xml.push_elem(mut o, "title", "Tracks from ${u.username}")
+    gostd.xml.push_elem(mut o, "link", "$base/${u.permalink}")
+    gostd.xml.push_elem(mut o, "description", "Recently released tracks by $editor")
+    omit_empty(mut o, "managingEditor", editor)
+    omit_empty(mut o, "pubDate", build)
+    omit_empty(mut o, "lastBuildDate", build)
+    gostd.xml.push_elem(mut o, "category", "Music")
+    gostd.xml.push_elem(mut o, "generator", "bloodcloak")
+
+    for track in tracks {
+        let link = "$base/${u.permalink}/${track.permalink}"
+        let artwork = track.artwork.clone()
+        if use_image_proxy(a, prefs) { artwork = "$base$artwork" }
+        artwork = gostd.replace_first(artwork, "-t200x200.", "-original.")
+
+        let d = std.bytes.Bytes.new()
+        try { track_description(mut d, a, prefs, track, artwork, link)? } catch {
+            gostd.Err { msg, .. } => {
+                misc.log_println("error generating ${u.permalink} (${track.permalink}) feed: $msg")
+                continue
+            }
+        }
+
+        o.push_str("<item>")
+        gostd.xml.push_elem(mut o, "title", track.title)
+        gostd.xml.push_elem(mut o, "link", link)
+        o.push_str("<description>")
+        gostd.xml.push_cdata(mut o, d.to_str() ?? "")
+        o.push_str("</description>")
+        omit_empty(mut o, "category", track.genre)
+        o.push_str("<guid isPermaLink=\"false\">")
+        gostd.xml.push_escape(mut o, track.id)
+        o.push_str("</guid>")
+        omit_empty(mut o, "pubDate", t(track.last_modified))
+        o.push_str("</item>")
+    }
+
+    if a.cfg.user_ttl != 0 { gostd.xml.push_elem(mut o, "ttl", "${a.cfg.user_ttl}") }
+    o.push_str("</channel></rss>")
+    o
+}
+
+// track_description = rss.templ
+fn track_description(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, t: Track, artwork: str, href: str) fails { gostd.Err } {
+    if artwork != "" {
+        o.push_str("<img src=\"")
+        templates.push_url(mut o, artwork)
+        o.push_str("\" width=\"300px\">")
+    }
+    o.push_str("<h1><a href=\"")
+    gostd.html.push_escape(mut o, href)
+    o.push_str("\">")
+    gostd.html.push_escape(mut o, t.title)
+    o.push_str("</a></h1><p style=\"white-space: pre-wrap;\">")
+    if t.description != "" {
+        if prefs.parse_descriptions {
+            o.push_str(textparsing.format(a.links, t.description)?)
+        } else {
+            gostd.html.push_escape(mut o, t.description)
+        }
+    }
+    o.push_str("</p>")
+}

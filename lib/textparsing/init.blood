@@ -1,0 +1,60 @@
+namespace textparsing
+
+const EMAIL: str = r"^[-a-zA-Z0-9%._+~#=]+@[-a-zA-Z0-9%._+~=&]{2,256}\.[a-z]{1,6}$"
+const THE_REGEX: str = r"@[a-zA-Z0-9\-_]+|(?:https?://[-a-zA-Z0-9@%._+~#=]{2,256}\.[a-z]{1,6}[-a-zA-Z0-9@:%_+.~#?&/=]*)|(?:[-a-zA-Z0-9%._+~#=]+@[-a-zA-Z0-9%._+~=&]{2,256}\.[a-z]{1,6})"
+
+pub fn compile() -> (regex.Matcher, regex.Matcher) fails { regex.Refused } {
+    let o = regex.CompileOptions { budget: .Runtime }
+    (regex.Matcher.compile(EMAIL, o)?, regex.Matcher.compile(THE_REGEX, o)?)
+}
+
+pub fn is_email(m: regex.Matcher, s: str) -> bool { regex.find_at(m, s, 0) is .Some(_) }
+
+fn replacer(ent_in: str) -> str fails { gostd.Err } {
+    let ent = ent_in.clone()
+    if ent.byte(0) == '@' {
+        return "<a class=\"link\" href=\"/${gostd.sub(ent, 1, ent.len())}\">$ent</a>"
+    }
+
+    // the Go code slices ent[:7] without a length check
+    if !(ent.len() > 8 && ent.starts_with("https://")) && ent.len() < 7 {
+        fail gostd.err("runtime error: slice bounds out of range [:7] with length ${ent.len()}")
+    }
+    if ent.starts_with("https://") || ent.starts_with("http://") {
+        ent = gostd.html.unescape_string(ent)
+        try {
+            let parsed = gostd.url.parse(ent)?
+            let href = ent.clone()
+            if parsed.host == "soundcloud.com" || parsed.host == "on.soundcloud.com" || parsed.host == "m.soundcloud.com" || parsed.host == "www.soundcloud.com" {
+                let idx: u64 = 0
+                for i in 0..href.len() {
+                    if href.byte(i) == '/' { idx += 1 }
+                    if idx == 3 {
+                        idx = i
+                        break
+                    }
+                }
+                href = gostd.sub(ent, idx, ent.len())
+                if parsed.host == "on.soundcloud.com" { href = "/on$href" }
+            }
+
+            return "<a class=\"link\" href=\"$href\" referrerpolicy=\"no-referrer\" rel=\"external nofollow noopener noreferrer ugc\" target=\"_blank\">$ent</a>"
+        } catch { gostd.url.Error { .. } => () }
+    }
+
+    // Otherwise, it can only be an email
+    "<a class=\"link\" href=\"mailto:$ent\">$ent</a>"
+}
+
+pub fn format(m: regex.Matcher, raw: str) -> str fails { gostd.Err } {
+    let text = gostd.html.escape_string(raw)
+    let o = std.bytes.Bytes.with_capacity(text.len() * 2)
+    let at: u64 = 0
+    while regex.find_at(m, text, at) is .Some(s) {
+        o.push_str(gostd.sub(text, at, s.lo))
+        o.push_str(replacer(gostd.sub(text, s.lo, s.hi))?)
+        at = s.hi
+    }
+    o.push_str(gostd.sub(text, at, text.len()))
+    std.text.from_utf8_lossy(o.view_of())
+}

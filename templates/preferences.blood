@@ -1,0 +1,156 @@
+namespace templates
+
+pub fn checkbox(mut o: std.bytes.Bytes, a: app.State, name: str, checked: bool) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<input name=\"")
+    gostd.html.push_escape(mut o, name)
+    o.push_str("\" type=\"checkbox\" autocomplete=\"off\"")
+    if checked {
+        o.push_str(" checked")
+    }
+    o.push_str(">")
+}
+pub struct Opt {
+    value: str,
+    desc: str,
+    disabled: bool,
+}
+
+fn opt(value: str, desc: str, disabled: bool) -> Opt { Opt { value: value.clone(), desc: desc.clone(), disabled } }
+
+// i hate this
+// ^ outdated, i no longer hate this
+pub fn sel(mut o: std.bytes.Bytes, name: str, options: Vec<Opt>, selected: str) {
+    o.push_str("<select name=\"")
+    gostd.html.push_escape(mut o, name)
+    o.push_str("\" autocomplete=\"off\">")
+    for opt in options {
+        o.push_str("<option value=\"")
+        gostd.html.push_escape(mut o, opt.value)
+        o.push_str("\"")
+        if opt.value == selected {
+            o.push_str(" selected")
+        }
+        if opt.disabled {
+            o.push_str(" disabled")
+        }
+        o.push_str(">")
+        gostd.html.push_escape(mut o, opt.desc)
+        o.push_str("</option>")
+    }
+    o.push_str("</select>")
+}
+
+pub fn sel_audio(mut o: std.bytes.Bytes, a: app.State, name: str, selected: str) needs { http.Client } fails { gostd.Err } {
+    sel(mut o, name, [
+        opt(cfg.AUDIO_AAC_HQ, "M4A AAC 256kb/s", a.cfg.account_tokens.is_empty()),
+        opt(cfg.AUDIO_AAC, "M4A AAC 160kb/s", false),
+        opt(cfg.AUDIO_MP3, "MP3 128kb/s", false),
+        opt(cfg.AUDIO_AAC_LQ, "M4A AAC 96kb/s", false),
+    ], selected)
+}
+
+pub fn sel_audio_prog(mut o: std.bytes.Bytes, a: app.State, name: str, selected: str) needs { http.Client } fails { gostd.Err } {
+    sel(mut o, name, [
+        opt(cfg.AUDIO_AAC_HQ, "M4A AAC 256kb/s", a.cfg.account_tokens.is_empty()),
+        opt(cfg.AUDIO_MP3, "MP3 128kb/s", false),
+    ], selected)
+}
+
+pub fn js(mut o: std.bytes.Bytes, a: app.State) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<span class=\"js\">(requires JS)</span>")
+}
+
+pub fn preferences(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<h1>Preferences</h1><form class=\"form\" method=\"post\" autocomplete=\"off\">")
+    if a.cfg.restream {
+        o.push_str("<label class=\"row\">Download audio")
+        sel_audio(mut o, a, "DownloadAudio", prefs.download_audio)?
+        o.push_str("</label>")
+    }
+    o.push_str("<h2>Player preferences</h2><label class=\"row\">Player")
+    sel(mut o, "Player", [
+        opt(cfg.AUTO_PLAYER, "Auto", false),
+        opt(cfg.RESTREAM_PLAYER, "Restream Player", !a.cfg.restream),
+        opt(cfg.HLS_PLAYER, "HLS Player", false),
+        opt(cfg.PROGRESSIVE_PLAYER, "Progressive Player", false),
+        opt(cfg.NONE_PLAYER, "None", false),
+    ], prefs.player)
+    o.push_str("</label> ")
+    if prefs.player == cfg.AUTO_PLAYER {
+        if a.cfg.proxy_streams {
+            o.push_str("<label class=\"row\">Proxy song streams")
+            checkbox(mut o, a, "ProxyStreams", prefs.proxy_streams)?
+            o.push_str("</label>")
+        }
+        o.push_str(" <label class=\"row\">Fully preload track")
+        checkbox(mut o, a, "FullyPreloadTrack", prefs.fully_preload_track)?
+        o.push_str("</label> <label class=\"row\">Streaming audio")
+        sel_audio(mut o, a, "AutoAudio", prefs.hls_audio)?
+        o.push_str("</label> <label class=\"row\">Widevine DRM")
+        checkbox(mut o, a, "DRM", prefs.drm)?
+        js(mut o, a)?
+        o.push_str("</label>")
+    } else if prefs.player == cfg.PROGRESSIVE_PLAYER {
+        if a.cfg.proxy_streams {
+            o.push_str("<label class=\"row\">Proxy song streams")
+            checkbox(mut o, a, "ProxyStreams", prefs.proxy_streams)?
+            o.push_str("</label>")
+        }
+        o.push_str(" <label class=\"row\">Streaming audio")
+        sel_audio_prog(mut o, a, "ProgressiveAudio", prefs.progressive_audio)?
+        o.push_str("</label>")
+    } else if prefs.player == cfg.HLS_PLAYER {
+        js(mut o, a)?
+        if a.cfg.proxy_streams {
+            o.push_str("<label class=\"row\">Proxy song streams")
+            checkbox(mut o, a, "ProxyStreams", prefs.proxy_streams)?
+            o.push_str("</label>")
+        }
+        o.push_str(" <label class=\"row\">Fully preload track")
+        checkbox(mut o, a, "FullyPreloadTrack", prefs.fully_preload_track)?
+        o.push_str("</label> <label class=\"row\">Streaming audio")
+        sel_audio(mut o, a, "HLSAudio", prefs.hls_audio)?
+        o.push_str("</label> <label class=\"row\">Widevine DRM")
+        checkbox(mut o, a, "DRM", prefs.drm)?
+        o.push_str("</label>")
+    } else if prefs.player == cfg.RESTREAM_PLAYER {
+        o.push_str("<label class=\"row\">Streaming audio")
+        sel_audio(mut o, a, "RestreamAudio", prefs.restream_audio)?
+        o.push_str("</label>")
+    }
+    o.push_str("<h2>Frontend enhancements</h2>")
+    if a.cfg.proxy_images {
+        o.push_str("<label class=\"row\">Proxy images")
+        checkbox(mut o, a, "ProxyImages", prefs.proxy_images)?
+        o.push_str("</label> ")
+    }
+    o.push_str("<label class=\"row\">Parse descriptions")
+    checkbox(mut o, a, "ParseDescriptions", prefs.parse_descriptions)?
+    o.push_str("</label> <label class=\"row\">Show current audio")
+    checkbox(mut o, a, "ShowAudio", prefs.show_audio)?
+    o.push_str("</label> <label class=\"row\">Fetch search suggestions")
+    checkbox(mut o, a, "SearchSuggestions", prefs.search_suggestions)?
+    js(mut o, a)?
+    o.push_str("</label> <label class=\"row\">Keep player focus")
+    checkbox(mut o, a, "KeepPlayerFocus", prefs.keep_player_focus)?
+    js(mut o, a)?
+    o.push_str("</label> <label class=\"row\">Show audio waveform")
+    checkbox(mut o, a, "Waveform", prefs.waveform)?
+    if prefs.player == cfg.RESTREAM_PLAYER {
+        o.push_str("<i>(works best with HLS player)</i>")
+    }
+    o.push_str("</label><h2>Autoplay</h2><p class=\"note\"><span class=\"js\">Requires JS. </span>You also need to allow autoplay from this domain</p><label class=\"row\">Autoplay next track in playlists")
+    checkbox(mut o, a, "AutoplayNextTrack", prefs.autoplay_next_track)?
+    o.push_str("</label> ")
+    if prefs.autoplay_next_track {
+        o.push_str("<label class=\"row\">Default autoplay mode (in playlists)")
+        sel(mut o, "DefaultAutoplayMode", [
+            opt("normal", "Normal (play songs in order)", false),
+            opt("random", "Random (play random song)", false),
+        ], prefs.default_autoplay_mode)
+        o.push_str("</label> ")
+    }
+    o.push_str("<label class=\"row\">Autoplay next related track")
+    checkbox(mut o, a, "AutoplayNextRelatedTrack", prefs.autoplay_next_related_track)?
+    o.push_str("</label> <button type=\"submit\" class=\"btn\">Update</button><p class=\"note\">These preferences get saved in a cookie.</p></form><div class=\"form\"><h2>Management</h2><div class=\"actions\"><a class=\"btn\" href=\"/_/preferences/export\" download=\"bloodcloak_preferences.json\">Export</a> <a class=\"btn\" href=\"/_/preferences/reset\">Reset</a></div><form method=\"post\" action=\"/_/preferences/import\" autocomplete=\"off\" enctype=\"multipart/form-data\"><input type=\"file\" autocomplete=\"off\" name=\"prefs\"><button type=\"submit\" class=\"btn\">Import</button></form></div><script>var y=document.getElementsByClassName('js');for(x=0;x<y.length;x++)y[x].style='display:none'</script>")
+}

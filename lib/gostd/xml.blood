@@ -1,0 +1,42 @@
+namespace gostd.xml
+
+// push_escape = xml.EscapeText, the escape function of xml.Marshal for text and attributes
+pub fn push_escape(mut o: std.bytes.Bytes, s: str) {
+    let i: u64 = 0
+    while i < s.len() {
+        let c = std.text.scalar_at(s, i)
+        let from = i
+        i += std.text.scalar_len(s.byte(i))
+        match c {
+            0x22 => o.push_str("&#34;"),
+            0x27 => o.push_str("&#39;"),
+            0x26 => o.push_str("&amp;"),
+            0x3c => o.push_str("&lt;"),
+            0x3e => o.push_str("&gt;"),
+            0x09 => o.push_str("&#x9;"),
+            0x0a => o.push_str("&#xA;"),
+            0x0d => o.push_str("&#xD;"),
+            _ => {
+                if c < 0x20 || c == 0xfffe || c == 0xffff {
+                    o.push_scalar(0xfffd)
+                } else {
+                    o.push_str_range(s, from, i - from)
+                }
+            }
+        }
+    }
+}
+
+pub fn push_elem(mut o: std.bytes.Bytes, name: str, s: str) {
+    o.push_str("<$name>")
+    push_escape(mut o, s)
+    o.push_str("</$name>")
+}
+
+// push_cdata replicates emitCDATA of encoding/xml: a "]]>" is split over two sections
+pub fn push_cdata(mut o: std.bytes.Bytes, s: str) {
+    if s.len() == 0 { return }
+    o.push_str("<![CDATA[")
+    o.push_str(s.replace("]]>", "]]]]><![CDATA[>"))
+    o.push_str("]]>")
+}

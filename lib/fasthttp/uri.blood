@@ -1,0 +1,243 @@
+namespace fasthttp
+
+// replica of fasthttp/uri.go
+
+pub struct InvalidUri { pub msg: str }
+
+pub struct URI {
+    pub path_original: Vec<u8> = [],
+    pub scheme: str = "http",
+    pub path: Vec<u8> = ['/'],
+    pub query_string: Vec<u8> = [],
+    pub hash: Vec<u8> = [],
+    pub host: str = "",
+    pub query_args: Args = Args {},
+    // Go re-encodes the query after the first access to QueryArgs
+    pub query_touched: bool = false,
+    pub force_query: bool = false,
+    pub force_hash: bool = false,
+}
+
+pub fn URI.new() -> URI { URI {} }
+
+fn ascii_lower_bytes(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for c in s { out.push(std.text.ascii_lower(c)) }
+    out
+}
+
+fn find_bytes(d: [u8], needle: [u8], from: u64) -> Option<u64> {
+    let n = needle.len()
+    if n == 0 { return .Some(from) }
+    let i = from
+    while i + n <= d.len() {
+        if d[i] == needle[0] && std.bytes.eq(d[i..i + n], needle) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn index_bytes(d: [u8], needle: str, from: u64) -> Option<u64> { find_bytes(d, std.bytes.of_str(needle), from) }
+
+pub fn index_byte(d: [u8], c: u8, from: u64) -> Option<u64> {
+    let i = from
+    while i < d.len() {
+        if d[i] == c { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+// normalize_path = fasthttp normalizePath
+pub fn normalize_path(src: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    if src.len() == 0 || src[0] != '/' { b.push_byte('/') }
+    b.push_bytes(decode_arg(src, false))
+
+    // remove duplicate slashes
+    let c = std.bytes.Bytes.new()
+    let prev: u8 = 0
+    for x in b.view_of() {
+        if x == '/' && prev == '/' { continue }
+        c.push_byte(x)
+        prev = x
+    }
+
+    // remove /./ parts
+    let d = c.into_vec()
+    while index_bytes(d, "/./", 0) is .Some(n) { d = cut(d, n, n + 2) }
+
+    // remove /foo/../ parts
+    while index_bytes(d, "/../", 0) is .Some(n) {
+        let from: u64 = 0
+        if n > 0 && std.bytes.rfind_byte(d[0..n], '/') is .Some(x) { from = x }
+        d = cut(d, from, n + 3)
+    }
+
+    // remove trailing /foo/..
+    if std.bytes.rfind(d, b"/..") is .Some(n) && n + 3 == d.len() {
+        match std.bytes.rfind_byte(d[0..n], '/') {
+            .Some(x) => { d = d[0..x + 1].to_vec() }
+            .None => { d = ['/'] }
+        }
+    }
+
+    // remove trailing /.
+    if std.bytes.ends_with(d, b"/.") { d = d[0..d.len() - 1].to_vec() }
+    d
+}
+
+fn cut(d: [u8], from: u64, to: u64) -> Vec<u8> {
+    let o = std.bytes.Bytes.new()
+    o.push_bytes(d[0..from])
+    o.push_bytes(d[to..d.len()])
+    o.into_vec()
+}
+
+fn is_valid_scheme(s: [u8]) -> bool {
+    if s.len() == 0 || !std.text.is_ascii_alpha(s[0]) { return false }
+    for c in s {
+        if !std.text.is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' { return false }
+    }
+    true
+}
+
+struct SplitUri { scheme: Vec<u8>, host: Vec<u8>, uri: Vec<u8> }
+
+fn split_host_uri(host: [u8], uri: [u8]) -> SplitUri {
+    let none = SplitUri { scheme: std.bytes.of_str("http"), host: host.to_vec(), uri: uri.to_vec() }
+    let .Some(n) = index_bytes(uri, "//", 0) else { return none }
+    let scheme = uri[0..n]
+    if index_byte(scheme, '/', 0) is .Some(_) { return none }
+    if n > 0 && scheme[n - 1] == ':' { scheme = scheme[0..n - 1] }
+    let rest = uri[n + 2..uri.len()]
+    let end = rest.len()
+    for i in 0..rest.len() {
+        if rest[i] == '/' || rest[i] == '?' || rest[i] == '#' {
+            end = i
+            break
+        }
+    }
+    let tail: Vec<u8> = if end == rest.len() { ['/'] } else { rest[end..rest.len()].to_vec() }
+    SplitUri { scheme: scheme.to_vec(), host: rest[0..end].to_vec(), uri: move tail }
+}
+
+// parse = URI.Parse(nil, uri)
+pub fn URI.parse(uri: [u8]) -> URI fails { InvalidUri } { URI.parse_host("", uri)? }
+
+pub fn URI.parse_str(uri: str) -> URI fails { InvalidUri } { URI.parse_host("", std.bytes.of_str(uri))? }
+
+pub fn URI.parse_host(host_in: str, uri: [u8]) -> URI fails { InvalidUri } {
+    for c in uri {
+        if c < 0x20 || c == 0x7f { fail InvalidUri { msg: "fasthttp: invalid uri" } }
+    }
+    let u = URI {}
+    let host = std.bytes.of_str(host_in)
+    let b = uri.to_vec()
+    let origin_form = uri.len() > 0 && uri[0] == '/'
+    if host.len() == 0 || (!origin_form && index_bytes(uri, "://", 0) is .Some(_)) {
+        let sp = split_host_uri(host, uri)
+        if sp.scheme.len() > 0 && !is_valid_scheme(sp.scheme) {
+            fail InvalidUri { msg: "invalid scheme ${std.text.fmt_quoted(std.text.from_utf8_lossy(sp.scheme))}" }
+        }
+        if sp.scheme.len() > 0 { u.scheme = std.text.from_utf8_lossy(ascii_lower_bytes(sp.scheme)) }
+        host = sp.host.clone()
+        b = sp.uri.clone()
+    }
+    if std.bytes.rfind_byte(host, '@') is .Some(at) { host = host[at + 1..host.len()].to_vec() }
+    u.host = std.text.from_utf8_lossy(ascii_lower_bytes(host))
+
+    let q = index_byte(b, '?', 0)
+    let f = index_byte(b, '#', 0)
+    if q is .Some(qi) && f is .Some(fi) && qi > fi { q = .None }
+    let path_end = q ?? (f ?? b.len())
+    u.path_original = b[0..path_end].to_vec()
+    u.path = normalize_path(u.path_original)
+    if q is .Some(qi) {
+        u.query_string = b[qi + 1..f ?? b.len()].to_vec()
+        u.force_query = u.query_string.len() == 0
+        u.query_args = Args.parse(u.query_string)
+    }
+    if f is .Some(fi) {
+        u.hash = b[fi + 1..b.len()].to_vec()
+        u.force_hash = u.hash.len() == 0
+    }
+    u
+}
+
+pub fn URI.set_path(mut u: URI, p: [u8]) {
+    u.path_original = p.to_vec()
+    u.path = normalize_path(p)
+}
+
+pub fn URI.set_path_str(mut u: URI, p: str) { u.set_path(std.bytes.of_str(p)) }
+
+pub fn URI.set_query_string(mut u: URI, q: [u8]) {
+    u.query_string = q.to_vec()
+    u.query_args = Args.parse(q)
+    u.query_touched = false
+    u.force_query = false
+}
+
+pub fn URI.set_arg(mut u: URI, key: str, value: str) {
+    u.query_args.set(key, value)
+    u.query_touched = true
+}
+
+fn is_path_safe(c: u8) -> bool {
+    is_arg_safe(c) || c == '$' || c == '&' || c == '+' || c == ',' || c == '/' || c == ':'
+        || c == ';' || c == '=' || c == '@'
+}
+
+pub fn append_quoted_path(mut dst: std.bytes.Bytes, src: [u8]) {
+    if src.len() == 1 && src[0] == '*' {
+        dst.push_byte('*')
+        return
+    }
+    for c in src {
+        if is_path_safe(c) { dst.push_byte(c) } else { push_escaped(mut dst, c) }
+    }
+}
+
+pub fn URI.push_request_uri(u: URI, mut dst: std.bytes.Bytes) {
+    append_quoted_path(mut dst, u.path)
+    if u.query_touched {
+        if u.query_args.args.len() > 0 || u.force_query {
+            dst.push_byte('?')
+            u.query_args.push_query_string(mut dst)
+        }
+    } else if u.query_string.len() > 0 || u.force_query {
+        dst.push_byte('?')
+        dst.push_bytes(u.query_string)
+    }
+}
+
+pub fn URI.request_uri(u: URI) -> str {
+    let b = std.bytes.Bytes.new()
+    u.push_request_uri(mut b)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+// full_uri = URI.FullURI and URI.String
+pub fn URI.full_uri(u: URI) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(u.scheme)
+    b.push_str("://")
+    b.push_str(u.host)
+    u.push_request_uri(mut b)
+    if u.hash.len() > 0 || u.force_hash {
+        b.push_byte('#')
+        b.push_bytes(u.hash)
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+// url for the http client: no hash
+pub fn URI.client_url(u: URI) -> str { "${u.scheme}://${u.host}${u.request_uri()}" }
+
+pub fn last_path_segment(path: [u8]) -> [u8] {
+    match std.bytes.rfind_byte(path, '/') {
+        .Some(n) => path[n + 1..path.len()],
+        .None => path,
+    }
+}

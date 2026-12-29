@@ -1,0 +1,69 @@
+namespace templates
+
+pub fn error_page(mut o: std.bytes.Bytes, a: app.State, title: str, description: str, report: bool, retry: bool, uri_in: fasthttp.URI) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<div class=\"error\"><h1>")
+    gostd.html.push_escape(mut o, title)
+    o.push_str("</h1><p>")
+    gostd.html.push_escape(mut o, description)
+    o.push_str("</p>")
+    if report {
+        if a.cfg.repo != "unknown" {
+            o.push_str("<div>Please report this issue on <a class=\"link\" href=\"")
+            gostd.html.push_escape(mut o, a.cfg.repo)
+            o.push_str("\">the project page</a></div>")
+        } else {
+            o.push_str("<div>Please report this issue to the operator of this instance</div>")
+        }
+    }
+    if retry {
+        let instances = instances.list(a)
+        let uri = uri_in.clone()
+        let host = uri.host.clone()
+        if a.cfg.recommended_instances.is_empty() && instances.is_empty() {
+            o.push_str("<a class=\"link\" href=\"https://maid.zone/soundcloak/instances.html\">You can try one of these instances.</a>")
+        } else {
+            if !a.cfg.recommended_instances.is_empty() {
+                o.push_str("<div>You can try one of these recommended instances:</div>")
+                uri.scheme = "https"
+                o.push_str("<ul>")
+                for instance in a.cfg.recommended_instances {
+                    if instance == host {
+                        continue
+                    }
+                    o.push_str(" ")
+                    uri.host = instance.clone()
+                    o.push_str("<li><a class=\"link\" href=\"")
+                    push_url(mut o, uri.full_uri())
+                    o.push_str("\">")
+                    gostd.html.push_escape(mut o, instance)
+                    o.push_str("</a></li>")
+                }
+                o.push_str("</ul>")
+            }
+            o.push_str(" ")
+            if !instances.is_empty() {
+                o.push_str("<div>")
+                if !a.cfg.recommended_instances.is_empty() {
+                    o.push_str("You can also try other instances from the list:")
+                } else {
+                    o.push_str("You can try one of these instances:")
+                }
+                o.push_str("</div><ul>")
+                for instance in instances {
+                    if instance.url_host == host {
+                        continue
+                    }
+                    o.push_str(" ")
+                    uri.host = instance.url_host.clone()
+                    o.push_str("<li><a class=\"link\" href=\"")
+                    push_url(mut o, uri.full_uri())
+                    o.push_str("\">")
+                    gostd.html.push_escape(mut o, instance.url_host)
+                    o.push_str("</a></li>")
+                }
+                o.push_str("</ul>")
+            }
+        }
+    }
+    o.push_str("</div>")
+}

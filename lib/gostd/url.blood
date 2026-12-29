@@ -1,0 +1,157 @@
+namespace gostd.url
+
+// replica of the net/url functions that soundcloak uses
+
+pub struct Error { pub msg: str }
+
+pub struct URL {
+    pub scheme: str = "",
+    pub opaque: str = "",
+    pub host: str = "",
+    pub path: str = "",
+}
+
+fn is_unreserved(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '~'
+}
+
+// query_escape = url.QueryEscape
+pub fn query_escape(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len() + 32)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == ' ' {
+            o.push_byte('+')
+        } else if is_unreserved(c) {
+            o.push_byte(c)
+        } else {
+            fasthttp.push_escaped(mut o, c)
+        }
+    }
+    o.to_str() ?? ""
+}
+
+// unescape decodes the percent escapes of a path
+fn unescape(s: str) -> str fails { Error } {
+    if !s.contains("%") { return s.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '%' {
+            if i + 2 < s.len() && fasthttp.hex2int(s.byte(i + 1)) is .Some(a) && fasthttp.hex2int(s.byte(i + 2)) is .Some(b) {
+                out.push(a * 16 + b)
+                i += 3
+                continue
+            }
+            let end = std.num.min(i + 3, s.len())
+            let bad: Vec<u8> = []
+            for k in i..end { bad.push(s.byte(k)) }
+            fail Error { msg: "invalid URL escape ${std.text.fmt_quoted(std.text.from_utf8_lossy(bad))}" }
+        }
+        out.push(c)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn unescape_host(s: str) -> str fails { Error } {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '%' && i + 2 < s.len() {
+            // only non-ASCII bytes can be escaped in a host
+            if fasthttp.hex2int(s.byte(i + 1)) is .Some(a) && a < 8 && !s.matches_at(i, "%25") {
+                fail Error { msg: "invalid URL escape \"${s[i..i + 3]}\"" }
+            }
+        } else if c == ' ' || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' || c == '`' || c == '{' || c == '|' || c == '}' {
+            if c == '"' || c == '<' || c == '>' { continue }
+            let one = std.text.from_scalar(c.to_u32())
+            fail Error { msg: "invalid character ${std.text.fmt_quoted(one)} in host name" }
+        }
+    }
+    unescape(s)?
+}
+
+fn valid_port(p: str) -> bool {
+    if p.len() == 0 { return true }
+    if p.byte(0) != ':' { return false }
+    for i in 1..p.len() {
+        if !std.text.is_ascii_digit(p.byte(i)) { return false }
+    }
+    true
+}
+
+fn parse_inner(raw: str) -> URL fails { Error } {
+    let u = URL {}
+    for i in 0..raw.len() {
+        if raw.byte(i) < 0x20 || raw.byte(i) == 0x7f { fail Error { msg: "net/url: invalid control character in URL" } }
+    }
+    if raw == "*" {
+        u.path = "*"
+        return u
+    }
+
+    // scheme
+    let rest = raw.clone()
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if std.text.is_ascii_alpha(c) { continue }
+        if std.text.is_ascii_digit(c) || c == '+' || c == '-' || c == '.' {
+            if i == 0 { break }
+            continue
+        }
+        if c == ':' {
+            if i == 0 { fail Error { msg: "missing protocol scheme" } }
+            u.scheme = gostd.lower(gostd.sub(raw, 0, i))
+            rest = gostd.sub(raw, i + 1, raw.len())
+        }
+        break
+    }
+
+    if gostd.index(rest, "?") is .Some(q) { rest = gostd.sub(rest, 0, q) }
+
+    if !rest.starts_with("/") {
+        if u.scheme != "" {
+            u.opaque = rest.clone()
+            return u
+        }
+        let seg_end = (try rest.find("/")).ok() ?? rest.len()
+        let seg: view str = rest[0..seg_end]
+        if seg.contains(":") { fail Error { msg: "first path segment in URL cannot contain colon" } }
+    }
+
+    if (u.scheme != "" || !rest.starts_with("///")) && rest.starts_with("//") {
+        let auth = gostd.sub(rest, 2, rest.len())
+        rest = ""
+        if (try auth.find("/")).ok() is .Some(i) {
+            rest = gostd.sub(auth, i, auth.len())
+            auth = gostd.sub(auth, 0, i)
+        }
+        if (try auth.rfind("@")).ok() is .Some(at) {
+            for i in 0..at {
+                let c = auth.byte(i)
+                let ok = std.text.is_ascii_alnum(c) || "-._:~!$$&'()*+,;=%".contains(std.text.from_scalar(c.to_u32()))
+                if !ok || c >= 128 { fail Error { msg: "net/url: invalid userinfo" } }
+            }
+            auth = gostd.sub(auth, at + 1, auth.len())
+        }
+        if !auth.starts_with("[") && (try auth.find(":")).ok() is .Some(i) {
+            let port = gostd.sub(auth, i, auth.len())
+            if !valid_port(port) { fail Error { msg: "invalid port ${std.text.fmt_quoted(port)} after host" } }
+        }
+        u.host = unescape_host(auth)?
+    }
+    u.path = unescape(rest)?
+    u
+}
+
+// parse = url.Parse
+pub fn parse(raw: str) -> URL fails { Error } {
+    let cut = (try raw.find("#")).ok() ?? raw.len()
+    try { parse_inner(gostd.sub(raw, 0, cut))? } catch {
+        Error { msg } => fail Error { msg: "parse ${std.text.fmt_quoted(raw)}: $msg" },
+    }
+}
+
+// path_unescape = url.PathUnescape
+pub fn path_unescape(s: str) -> str fails { Error } { unescape(s)? }

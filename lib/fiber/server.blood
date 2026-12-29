@@ -1,0 +1,166 @@
+namespace fiber
+
+// one task accepts, one task waits for idle connections, all other tasks handle requests.
+// an idle browser connection thus holds no worker
+
+struct Conn {
+    fd: i32,
+    buf: std.bytes.Bytes,
+}
+
+struct Hub {
+    ready: std.sync.Channel<Conn>,
+    back: std.sync.Shared<std.sync.Mutex<Vec<Conn>>>,
+    waker: std.sys.Waker,
+}
+
+fn close_raw(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+fn recv_raw(fd: i32, mut buf: std.bytes.Bytes) -> u64 needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let n = std.sys.Net.recv_upto(f, mut buf, 65_536) ?? 0
+    let _ = std.os.into_raw(move f)
+    n
+}
+
+fn Hub.park(h: Hub, move c: Conn) {
+    std.sync.Shared.with_mutex(h.back, { mut v => v.push(move c) })
+    h.waker.wake()
+}
+
+fn accept_loop(h: Hub, l: std.os.Fd) needs { std.sys.Net, std.sys.Clock } {
+    loop {
+        try {
+            let fd = std.sys.Net.accept(l)?
+            h.park(Conn { fd: std.os.into_raw(move fd), buf: std.bytes.Bytes.new() })
+        } catch {
+            // for example too many open files
+            std.sys.IoError { .. } => std.time.sleep(std.time.millis(20)),
+        }
+        if std.tasks.scope_cancelled() { return }
+    }
+}
+
+fn idle_loop(h: Hub, mut p: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let idle: Map<u64, Conn> = Map.new()
+    let events: Vec<std.sys.PollEvent> = []
+    let interest = std.sys.Interest.of(.Readable)
+    loop {
+        events.clear()
+        let _ = std.sys.Poll.wait(mut p, mut events, .None)?
+        for e in events {
+            if idle.remove(e.token.raw) is .Some(c) {
+                std.sys.Poll.deregister(mut p, c.fd) ?? ()
+                let _ = h.ready.send(Conn { fd: c.fd, buf: c.buf.clone() })
+            }
+        }
+        let fresh = std.sync.Shared.with_mutex(h.back, { mut v => std.mem.replace(mut v, []) })
+        for c in move fresh {
+            let ok = try {
+                std.sys.Poll.register(mut p, c.fd, std.sys.Token { raw: c.fd.to_u64() }, interest)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if ok { idle.insert(c.fd.to_u64(), move c) } else { close_raw(c.fd) }
+        }
+        if std.tasks.scope_cancelled() { return }
+    }
+}
+
+fn refuse(fd: i32, status: u32, text: str) needs { std.sys.Net, std.sys.Clock } {
+    let c = Ctx { req: Request {}, res: Response { status, close: true }, fd }
+    c.send_str(text)
+    c.flush() ?? ()
+    close_raw(fd)
+}
+
+fn worker(h: Hub, handler: (mut Ctx) -> ()) needs { std.sys.Net, std.sys.Clock } {
+    loop {
+        let conn = try { h.ready.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        serve_conn(h, move conn, handler)
+    }
+}
+
+fn serve_conn(h: Hub, move conn: Conn, handler: (mut Ctx) -> ()) needs { std.sys.Net, std.sys.Clock } {
+    let fd = conn.fd
+    let buf = move conn.buf
+    if recv_raw(fd, mut buf) == 0 {
+        close_raw(fd)
+        return
+    }
+    loop {
+        match parse_request(buf.view_of()) {
+            .More { expect } => {
+                if expect { send_raw(fd, b"HTTP/1.1 100 Continue\r\n\r\n") ?? () }
+                h.park(Conn { fd, buf: move buf })
+                return
+            }
+            .Refuse { status, text } => {
+                refuse(fd, status, text)
+                return
+            }
+            .Done { used, req } => {
+                let close = req.close
+                let c = Ctx { req: req.clone(), res: Response { close }, fd }
+                handler(mut c)
+                let ok = try {
+                    c.flush()?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+                if !ok || c.res.close {
+                    close_raw(fd)
+                    return
+                }
+                buf.consume(used)
+            }
+        }
+        if buf.is_empty() {
+            h.park(Conn { fd, buf: std.bytes.Bytes.new() })
+            return
+        }
+    }
+}
+
+// Server holds the shared state. the caller starts task_count(workers) tasks that call run
+pub struct Server {
+    hub: Hub,
+    poller: std.sync.Shared<std.sync.Mutex<std.sys.Poller>>,
+}
+
+pub fn task_count(workers: u64) -> u64 { workers + 2 }
+
+pub fn Server.new() -> Server needs { std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    let waker = try { p.waker(std.sys.WAKE_TOKEN)? } catch {
+        e => {
+            std.sys.Poll.close(mut p) ?? ()
+            fail e
+        }
+    }
+    Server {
+        hub: Hub { ready: std.sync.Channel.unbounded(), back: std.sync.Shared.new_mutex([]), waker: move waker }
+        poller: std.sync.Shared.new_mutex(move p)
+    }
+}
+
+// run is the body of task i
+pub fn Server.run(s: Server, l: std.os.Fd, i: u64, handler: (mut Ctx) -> ()) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if i == 0 {
+        accept_loop(s.hub, l)
+    } else if i == 1 {
+        std.sync.Shared.with_mutex(s.poller, { mut q => idle_loop(s.hub, mut q) ?? () })
+    } else {
+        worker(s.hub, handler)
+    }
+}
+
+pub fn Server.close(move s: Server) {
+    let Server { hub, poller } = move s
+    std.sync.Shared.release_mutex(move poller)
+    let Hub { ready, back, waker } = move hub
+    std.sync.Channel.release(move ready)
+    std.sync.Shared.release_mutex(move back)
+    std.sys.Waker.release(move waker)
+}

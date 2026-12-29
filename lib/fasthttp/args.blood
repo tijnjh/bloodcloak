@@ -1,0 +1,178 @@
+namespace fasthttp
+
+// replica of fasthttp/args.go: an ordered multimap of query or form arguments
+
+pub struct ArgsKV {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+    pub no_value: bool = false,
+}
+
+@derive(Default)
+pub struct Args {
+    pub args: Vec<ArgsKV> = [],
+}
+
+pub fn Args.new() -> Args { Args {} }
+
+// is_key compares a stored key with a text key without a copy
+fn is_key(k: [u8], key: str) -> bool {
+    if k.len() != key.len() { return false }
+    for i in 0..k.len() {
+        if k[i] != key.byte(i) { return false }
+    }
+    true
+}
+
+pub fn hex2int(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+// decode_arg decodes %XX. an incorrect escape stays as it is
+pub fn decode_arg(src: [u8], plus: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(src.len())
+    let i: u64 = 0
+    let n = src.len()
+    while i < n {
+        let c = src[i]
+        if c == '%' {
+            if i + 2 >= n {
+                while i < n {
+                    out.push(src[i])
+                    i += 1
+                }
+                return out
+            }
+            if hex2int(src[i + 1]) is .Some(x1) && hex2int(src[i + 2]) is .Some(x2) {
+                out.push(x1 * 16 + x2)
+                i += 3
+                continue
+            }
+            out.push('%')
+        } else if plus && c == '+' {
+            out.push(' ')
+        } else {
+            out.push(c)
+        }
+        i += 1
+    }
+    out
+}
+
+const UPPERHEX: [u8; 16] = b"0123456789ABCDEF"
+
+pub fn push_escaped(mut dst: std.bytes.Bytes, c: u8) {
+    dst.push_byte('%')
+    dst.push_byte(UPPERHEX[(c / 16).to_u64()])
+    dst.push_byte(UPPERHEX[(c % 16).to_u64()])
+}
+
+fn is_arg_safe(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        || c == '-' || c == '_' || c == '.' || c == '~'
+}
+
+// append_quoted_arg = fasthttp.AppendQuotedArg
+pub fn append_quoted_arg(mut dst: std.bytes.Bytes, src: [u8]) {
+    for c in src {
+        if c == ' ' {
+            dst.push_byte('+')
+        } else if is_arg_safe(c) {
+            dst.push_byte(c)
+        } else {
+            push_escaped(mut dst, c)
+        }
+    }
+}
+
+// append_unquoted_arg = fasthttp.AppendUnquotedArg
+pub fn append_unquoted_arg(src: [u8]) -> Vec<u8> { decode_arg(src, true) }
+
+pub fn Args.parse(b: [u8]) -> Args {
+    let a = Args {}
+    let at: u64 = 0
+    let n = b.len()
+    while at < n {
+        let end = at
+        while end < n && b[end] != '&' { end += 1 }
+        let eq = at
+        while eq < end && b[eq] != '=' { eq += 1 }
+        let kv = if eq < end {
+            ArgsKV { key: decode_arg(b[at..eq], true), value: decode_arg(b[eq + 1..end], true) }
+        } else {
+            ArgsKV { key: decode_arg(b[at..end], true), value: [], no_value: true }
+        }
+        if kv.key.len() != 0 || kv.value.len() != 0 { a.args.push(move kv) }
+        at = end + 1
+    }
+    a
+}
+
+pub fn Args.push_query_string(a: Args, mut dst: std.bytes.Bytes) {
+    let first = true
+    for kv in a.args {
+        if !first { dst.push_byte('&') }
+        first = false
+        append_quoted_arg(mut dst, kv.key)
+        if !kv.no_value {
+            dst.push_byte('=')
+            if kv.value.len() != 0 { append_quoted_arg(mut dst, kv.value) }
+        }
+    }
+}
+
+pub fn Args.has(a: Args, key: str) -> bool {
+    for kv in a.args {
+        if is_key(kv.key, key) { return true }
+    }
+    false
+}
+
+pub fn Args.peek_bytes(a: Args, key: str) -> Vec<u8> {
+    for kv in a.args {
+        if is_key(kv.key, key) { return kv.value.clone() }
+    }
+    []
+}
+
+pub fn Args.peek(a: Args, key: str) -> str {
+    for kv in a.args {
+        if is_key(kv.key, key) { return std.text.from_utf8_lossy(kv.value) }
+    }
+    ""
+}
+
+pub fn Args.set(mut a: Args, key: str, value: str) {
+    let i: u64 = 0
+    let done = false
+    while i < a.args.len() {
+        if is_key(a.args[i].key, key) {
+            if done {
+                let _ = try a.args.remove(i)
+                continue
+            }
+            a.args[i].value = std.bytes.of_str(value)
+            a.args[i].no_value = false
+            done = true
+        }
+        i += 1
+    }
+    if !done {
+        a.args.push(ArgsKV { key: std.bytes.of_str(key), value: std.bytes.of_str(value) })
+    }
+}
+
+// get_uint_or_zero = Args.GetUintOrZero
+pub fn Args.get_uint_or_zero(a: Args, key: str) -> i64 {
+    let v = a.peek_bytes(key)
+    if v.len() == 0 { return 0 }
+    let n: i64 = 0
+    for c in v {
+        if c < '0' || c > '9' { return 0 }
+        n = try { n.checked_mul(10)?.checked_add((c - '0').to_i64())? } catch { std.Overflow { .. } => return 0 }
+    }
+    n
+}

@@ -1,0 +1,56 @@
+namespace app
+
+// State holds what the Go code keeps in global variables
+
+pub struct Cached<T> {
+    pub value: T,
+    // seconds since 1970
+    pub expires: i64,
+}
+
+pub struct ClientID {
+    pub id: str = "",
+    pub version: str = "",
+}
+
+pub struct State {
+    pub cfg: cfg.Config,
+    pub client_id: std.sync.Shared<std.sync.Mutex<ClientID>>,
+    pub auth_state: std.sync.Shared<std.sync.Mutex<u64>>,
+    pub users: std.sync.Shared<std.sync.Mutex<Map<str, Cached<sc.User>>>>,
+    pub tracks: std.sync.Shared<std.sync.Mutex<Map<str, Cached<sc.Track>>>>,
+    pub playlists: std.sync.Shared<std.sync.Mutex<Map<str, Cached<sc.Playlist>>>>,
+    pub streams: std.sync.Shared<std.sync.Mutex<Map<str, Cached<sc.CachedStream>>>>,
+    pub instances: std.sync.Shared<std.sync.Mutex<Vec<instances.JSONInstance>>>,
+    pub email: regex.Matcher,
+    pub links: regex.Matcher,
+}
+
+pub fn State.new(c: cfg.Config) -> State fails { regex.Refused } {
+    let (email, links) = textparsing.compile()?
+    State {
+        cfg: c.clone(),
+        client_id: std.sync.Shared.new_mutex(ClientID {}),
+        auth_state: std.sync.Shared.new_mutex(0),
+        users: std.sync.Shared.new_mutex(Map.new()),
+        tracks: std.sync.Shared.new_mutex(Map.new()),
+        playlists: std.sync.Shared.new_mutex(Map.new()),
+        streams: std.sync.Shared.new_mutex(Map.new()),
+        instances: std.sync.Shared.new_mutex([]),
+        email: move email,
+        links: move links,
+    }
+}
+
+pub fn State.close(move s: State) {
+    let State { client_id, auth_state, users, tracks, playlists, streams, instances, .. } = move s
+    std.sync.Shared.release_mutex(move client_id)
+    std.sync.Shared.release_mutex(move auth_state)
+    std.sync.Shared.release_mutex(move users)
+    std.sync.Shared.release_mutex(move tracks)
+    std.sync.Shared.release_mutex(move playlists)
+    std.sync.Shared.release_mutex(move streams)
+    std.sync.Shared.release_mutex(move instances)
+}
+
+pub fn State.id(s: State) -> str { std.sync.Shared.with_mutex(s.client_id, { mut c => c.id.clone() }) }

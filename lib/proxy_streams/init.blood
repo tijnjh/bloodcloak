@@ -1,0 +1,268 @@
+namespace proxy_streams
+
+const REDIRECT_PARTS: str = "?redirect=true"
+const MAP: str = "#EXT-X-MAP:URI=\""
+
+// https://playback.media-streaming.soundcloud.cloud/5qxs2zYpVFDq/aac_160k/67bfdb94-662d-40e3-8297-08ae5a507f61/playlist.m3u8?expires=...&Policy=...&Key-Pair-Id=...
+// =>
+// /playlist.m3u8
+fn last_segment(p: str) -> str {
+    let i = gostd.last_index(p, "/") ?? 0
+    let rest = gostd.sub(p, i, p.len())
+    gostd.sub(rest, 0, gostd.index(rest, "?") ?? rest.len())
+}
+
+fn get(a: app.State, uri: fasthttp.URI) -> fasthttp.Request {
+    let req = fasthttp.Request { uri: uri.clone() }
+    req.set("User-Agent", a.cfg.user_agent)
+    req
+}
+
+fn found(mut c: fiber.Ctx, uri: Option<fasthttp.URI>) {
+    c.res.status = 302
+    if uri is .Some(u) { c.res.set("Location", u.full_uri()) }
+}
+
+fn expectation_failed() -> gostd.Err { gostd.err("Expectation Failed") }
+
+fn parse(l: str) -> Option<fasthttp.URI> { (try fasthttp.URI.parse_str(l)).ok() }
+
+// map_uri gives the address inside #EXT-X-MAP:URI="..."
+fn map_uri(l: str) -> Option<str> {
+    if l.len() > MAP.len() && l.starts_with(MAP) { .Some(gostd.sub(l, MAP.len(), l.len() - 1)) } else { .None }
+}
+
+// media_base: /media/159660/0/31762/KwmxqcPQKkEL.128.mp3 => /media/159660/
+fn media_base(u: fasthttp.URI) -> Option<fasthttp.URI> {
+    let p = std.text.from_utf8_lossy(u.path)
+    let i = gostd.index(gostd.sub(p, 7, p.len()), "/")?
+    let r = u.clone()
+    r.set_path_str(gostd.sub(p, 0, 7 + i + 1))
+    .Some(r)
+}
+
+fn parent_base(u: fasthttp.URI) -> fasthttp.URI {
+    let r = u.clone()
+    r.set_path(u.path[0..u.path.len() - fasthttp.last_path_segment(u.path).len()])
+    r
+}
+
+fn base_len(u: Option<fasthttp.URI>) -> u64 {
+    match u {
+        .Some(b) => b.scheme.len() + 3 + b.host.len() + b.path.len(),
+        .None => 0,
+    }
+}
+
+// the new proxy :)
+// it now caches the retrieved streams, and also automatically renews them,
+// since they expire after track.Duration + 105s
+// this also hides away the long ephemeral URLs behind the server, like restream does
+// but still gives you an option to get redirected there (for example if you got ProxyStreams disabled)
+pub fn api_hls(a: app.State, mut c: fiber.Ctx) needs { http.Client, std.sys.Clock } fails { gostd.Err } {
+    let p = preferences.get(a, c)
+
+    let s = gostd.after(c.path, 11)?
+    let t = sc.get_track(a, s)?
+
+    let forced_quality = c.peek("audio")
+    if forced_quality != "" { p.hls_audio = forced_quality }
+
+    let .Some(tr) = t.media.select_compatible_any_hls(p) else { fail expectation_failed() }
+
+    s = "$s/${tr.quality}/${tr.preset}/${tr.protocol}"
+    let cl = tr.get_stream(a, s, t)?
+
+    if c.peek("redirect") == "true" {
+        found(mut c, cl.value.playlist)
+        return
+    }
+    let params = if !a.cfg.proxy_streams || c.peek("redirect_parts") == "true" { REDIRECT_PARTS } else { "" }
+
+    let resp = fasthttp.do_with_retry(get(a, cl.value.playlist.clone() ?? fasthttp.URI {}))?
+    let body = std.text.from_utf8_lossy(resp.body)
+
+    if tr.legacy {
+        let ln = base_len(cl.value.base)
+        for line in body.split("\n") {
+            if line == "" {
+                c.res.body.push_str("\n")
+                continue
+            }
+
+            if line.starts_with("#") {
+                if map_uri(line) is .Some(m) {
+                    let .Some(init) = parse(m) else { continue }
+                    cl.value.legacy_hls_aac_init = .Some(init.clone())
+                    sc.store_stream(a, s, cl)
+
+                    c.res.body.push_str("#EXT-X-MAP:URI=\"/_/proxy/hls/$s")
+                    c.res.body.push_str(if params == "" { "?init=true\"" } else { "$params&init=true\"" })
+                } else {
+                    c.res.body.push_str(line)
+                }
+                c.res.body.push_str("\n")
+                continue
+            }
+
+            if cl.value.fresh_base && parse(line) is .Some(u) {
+                cl.value.base = .Some(u.clone())
+                // only get first const
+                if media_base(u) is .Some(b) {
+                    cl.value.base = .Some(b.clone())
+                    cl.value.fresh_base = false
+                    ln = base_len(cl.value.base)
+                    sc.store_stream(a, s, cl)
+                }
+            }
+
+            // https://cf-hls-media.sndcdn.com/media/159660/0/31762/KwmxqcPQKkEL.128.mp3?Policy=...&Key-Pair-Id=...
+            if ln == 0 { fail gostd.err("runtime error: slice bounds out of range [-1:]") }
+            let l = gostd.after(line, ln - 1)?
+            // /0/31762/KwmxqcPQKkEL.128.mp3?Policy=...&Key-Pair-Id=...
+            let .Some(i) = gostd.last_index(l, "/") else { continue }
+            // /0/31762
+            c.res.body.push_str("/_/proxy/hls/$s${gostd.sub(l, 0, i)}$params\n")
+        }
+    } else {
+        for line in body.split("\n") {
+            if line == "" {
+                c.res.body.push_str("\n")
+                continue
+            }
+
+            if line.starts_with("#") {
+                if map_uri(line) is .Some(m) {
+                    c.res.body.push_str("#EXT-X-MAP:URI=\"/_/proxy/hls/$s${last_segment(m)}$params\"")
+                } else {
+                    c.res.body.push_str(line)
+                }
+                c.res.body.push_str("\n")
+                continue
+            }
+
+            if cl.value.fresh_base && parse(line) is .Some(u) {
+                cl.value.base = .Some(parent_base(u))
+                cl.value.fresh_base = false
+                sc.store_stream(a, s, cl)
+            }
+
+            c.res.body.push_str("/_/proxy/hls/$s${last_segment(line)}$params\n")
+        }
+    }
+    c.res.content_type = "audio/mpegurl"
+}
+
+fn load_base(a: app.State, s: str, aac: bool, mut cl: app.Cached<sc.CachedStream>) needs { http.Client } fails { gostd.Err } {
+    let resp = fasthttp.do_with_retry(get(a, cl.value.playlist.clone() ?? fasthttp.URI {}))?
+    for l in std.text.from_utf8_lossy(resp.body).split("\n") {
+        if l == "" { continue }
+
+        if l.starts_with("#") {
+            if map_uri(l) is .Some(m) && parse(m) is .Some(init) {
+                cl.value.legacy_hls_aac_init = .Some(init.clone())
+                sc.store_stream(a, s, cl)
+            }
+            continue
+        }
+
+        if parse(l) is .Some(u) {
+            // only get first const
+            cl.value.base = .Some(if aac { parent_base(u) } else { media_base(u) ?? u.clone() })
+            cl.value.fresh_base = false
+            sc.store_stream(a, s, cl)
+            return
+        }
+    }
+}
+
+pub fn proxy_hls(a: app.State, mut c: fiber.Ctx) needs { http.Client, std.sys.Clock, std.sys.Net } fails { gostd.Err } {
+    let p = c.param("preset")
+    let aac = p == "aac_256k" || p == "aac_160k" || p == "aac_96k"
+    let protocol = c.param("protocol")
+    let q = c.param("quality")
+    let s = "${c.param("author")}/${c.param("track")}/$q/$p/$protocol"
+    let fp = gostd.after(std.text.from_utf8_lossy(c.req.uri.path), 13 + s.len())?
+
+    let cl = app.Cached { value: sc.CachedStream {}, expires: 0 }
+    let hit = std.sync.Shared.with_mutex(a.streams, { mut m => m.get_cloned(s) })
+    if hit is .Some(h) && h.expires >= fiber.now_secs() {
+        cl = h.clone()
+    } else {
+        let t = sc.get_track(a, "${c.param("author")}/${c.param("track")}")?
+        let transcoding: Option<sc.Transcoding> = .None
+        for tr in t.media.transcodings {
+            if tr.protocol == protocol && tr.quality == q && tr.preset == p {
+                transcoding = .Some(tr.clone())
+                break
+            }
+        }
+        let .Some(tr) = transcoding else { fail expectation_failed() }
+        cl = tr.get_stream(a, s, t)?
+    }
+
+    let redir = !a.cfg.proxy_streams || c.peek("redirect") == "true"
+    let init = c.peek("init") == "true"
+    if cl.value.fresh_base || cl.value.base is .None { load_base(a, s, aac, mut cl)? }
+
+    if init && cl.value.legacy_hls_aac_init is .Some(u) {
+        if redir {
+            found(mut c, .Some(u.clone()))
+            return
+        }
+        c.relay(get(a, u), "")?
+        return
+    }
+
+    let uri = cl.value.base.clone() ?? fasthttp.URI {}
+    let path = std.text.from_utf8_lossy(uri.path)
+    if aac {
+        uri.set_path_str("$path$fp")
+    } else {
+        let pl = std.text.from_utf8_lossy((cl.value.playlist.clone() ?? fasthttp.URI {}).path)
+        if pl.len() < 23 { fail gostd.bad_slice(9, pl.len()) }
+        uri.set_path_str("$path$fp${gostd.sub(pl, 9, pl.len() - 14)}")
+    }
+
+    if redir {
+        found(mut c, .Some(uri))
+        return
+    }
+    c.relay(get(a, uri), "")?
+}
+
+pub fn progressive(a: app.State, mut c: fiber.Ctx) needs { http.Client, std.sys.Clock, std.sys.Net } fails { gostd.Err } {
+    let p = preferences.get(a, c)
+
+    let s = gostd.after(c.path, 19)?
+    let t = sc.get_track(a, s)?
+
+    let forced_quality = c.peek("audio")
+    if forced_quality != "" { p.progressive_audio = forced_quality }
+
+    let .Some(tr) = t.media.select_compatible_progressive(p) else { fail expectation_failed() }
+
+    s = "$s/${tr.quality}/${tr.preset}/${tr.protocol}"
+    let cl = tr.get_stream(a, s, t)?
+
+    if !a.cfg.proxy_streams || c.peek("redirect") == "true" {
+        found(mut c, cl.value.playlist)
+        return
+    }
+
+    let req = get(a, cl.value.playlist.clone() ?? fasthttp.URI {})
+    let rng = c.header("Range")
+    if rng != "" { req.set("Range", rng) }
+    c.relay(req, "attachment; filename=\"${t.permalink}.${tr.to_ext()}\"")?
+}
+
+pub fn wv(a: app.State, mut c: fiber.Ctx) needs { http.Client } fails { gostd.Err } {
+    let uri = c.req.uri.clone()
+    uri.scheme = "https"
+    uri.host = "license.media-streaming.soundcloud.cloud"
+    uri.set_path_str("/playback/widevine")
+    let req = fasthttp.Request { method: .Post, uri, body: c.req.body.clone() }
+    req.set("User-Agent", a.cfg.user_agent)
+    req.set("Content-Type", "application/x-www-form-urlencoded")
+    c.buffer(req)?
+}

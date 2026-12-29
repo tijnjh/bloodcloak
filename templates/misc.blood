@@ -1,0 +1,111 @@
+namespace templates
+
+pub fn description(mut o: std.bytes.Bytes, a: app.State, prefs: cfg.Preferences, text: str, injected: Vec<sc.Link>) needs { http.Client } fails { gostd.Err } {
+    if text != "" || !injected.is_empty() {
+        o.push_str("<details><summary>Description</summary><div class=\"fold description\"><p>")
+        if text != "" {
+            if prefs.parse_descriptions {
+                o.push_str(textparsing.format(a.links, text)?)
+            } else {
+                gostd.html.push_escape(mut o, text)
+                o.push_str(" ")
+            }
+        }
+        if !injected.is_empty() {
+            user_links(mut o, a, injected)?
+        }
+        o.push_str("</p></div></details>")
+    }
+}
+
+// bytes is a text without markup
+pub fn bytes(mut o: std.bytes.Bytes, b: str) { gostd.html.push_escape(mut o, b) }
+
+// the children come between alert_open and alert_close
+pub fn alert_open(mut o: std.bytes.Bytes, a: app.State, variant: str) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<div class=\"alert ")
+    gostd.html.push_escape(mut o, variant)
+    o.push_str("\">")
+    info_icon(mut o)
+    o.push_str("<p>")
+}
+
+pub fn alert_close(mut o: std.bytes.Bytes) { o.push_str("</p></div>") }
+
+pub fn user_playlist_track_item(mut o: std.bytes.Bytes, a: app.State, pl: sc.UserPlaylistTrack) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<a class=\"listing\" href=\"")
+    gostd.html.push_escape(mut o, pl.href())
+    o.push_str("\">")
+    let img = pl.artwork.clone()
+    if pl.kind == "user" {
+        img = pl.avatar.clone()
+    }
+    if img == "" {
+        img = "/_/static/placeholder.jpg"
+    }
+    o.push_str("<img loading=\"lazy\" fetchpriority=\"low\" src=\"")
+    push_url(mut o, img)
+    o.push_str("\"><div class=\"meta\">")
+    if pl.kind == "user" {
+        o.push_str("<h3>")
+        gostd.html.push_escape(mut o, pl.username)
+        o.push_str("</h3>")
+        if pl.full_name != "" {
+            o.push_str("<p>")
+            gostd.html.push_escape(mut o, pl.full_name)
+            o.push_str("</p>")
+        }
+    } else {
+        o.push_str("<h3>")
+        gostd.html.push_escape(mut o, pl.title)
+        o.push_str("</h3>")
+        if pl.kind == "track" {
+            o.push_str("<span>")
+            gostd.html.push_escape(mut o, pl.author_username)
+            o.push_str("</span>")
+        } else {
+            o.push_str("<p>")
+            o.push_str("${pl.tracks_count()}")
+            o.push_str(" tracks</p>")
+        }
+    }
+    o.push_str("</div></a>")
+}
+
+pub fn search(mut o: std.bytes.Bytes, a: app.State, p: sc.Paginated<sc.UserPlaylistTrack>, prefs: cfg.Preferences, content: str) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<p class=\"count\">Found ")
+    o.push_str("${p.total}")
+    o.push_str(" results</p>")
+    if p.collection.is_empty() && p.total != 0 {
+        o.push_str("<p>no more results</p>")
+    } else {
+        for u in p.collection {
+            user_playlist_track_item(mut o, a, u)?
+        }
+        o.push_str(" ")
+        if p.next_href != "" && p.collection.len().to_i64() != p.total {
+            o.push_str("<a class=\"btn\" href=\"")
+            gostd.html.push_escape(mut o, "?type=any&pagination=")
+            gostd.html.push_escape(mut o, gostd.url.query_escape(gostd.after(p.next_href, sc.H + 8)?))
+            o.push_str("\" rel=\"noreferrer\">more results</a>")
+        }
+    }
+}
+
+// the content comes between modal_open and modal_close
+pub fn modal_open(mut o: std.bytes.Bytes, a: app.State, modal_id: str) needs { http.Client } fails { gostd.Err } {
+    let id = "modal-$modal_id-open"
+    o.push_str("<div><input id=\"")
+    gostd.html.push_escape(mut o, id)
+    o.push_str("\" name=\"")
+    gostd.html.push_escape(mut o, id)
+    o.push_str("\" class=\"modal-cond\" type=\"checkbox\"><div class=\"modal\"><label class=\"modal-backdrop\" for=\"")
+    gostd.html.push_escape(mut o, id)
+    o.push_str("\"></label><div class=\"modal-content-wrapper\"><label class=\"modal-close\" for=\"")
+    gostd.html.push_escape(mut o, id)
+    o.push_str("\">")
+    close_icon(mut o)
+    o.push_str("</label><div class=\"modal-content\">")
+}
+
+pub fn modal_close(mut o: std.bytes.Bytes) { o.push_str("</div></div></div></div>") }

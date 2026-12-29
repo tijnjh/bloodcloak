@@ -1,0 +1,126 @@
+namespace restream
+
+// glue glue glue
+pub fn old_path(mut c: fiber.Ctx) fails { gostd.Err } {
+    let rest = gostd.after(c.req.uri.request_uri(), 12)?
+    c.res.status = 301
+    c.res.set("Location", "/_/api/restream/$rest")
+}
+
+fn is_aac(tr: sc.Transcoding) -> bool {
+    tr.soundcloak_preset == cfg.AUDIO_AAC_HQ || tr.soundcloak_preset == cfg.AUDIO_AAC || tr.soundcloak_preset == cfg.AUDIO_AAC_LQ
+}
+
+pub fn api(a: app.State, mut c: fiber.Ctx) needs { http.Client, std.sys.Clock, std.sys.Net } fails { gostd.Err } {
+    let p = preferences.get(a, c)
+
+    let t = sc.get_track(a, "${c.param("author")}/${c.param("track")}")?
+
+    let is_download = c.peek("metadata") == "true"
+    let quality = c.peek("audio")
+    if quality == "" { quality = if is_download { p.download_audio.clone() } else { p.restream_audio.clone() } }
+
+    let selected = if is_download {
+        let s = c.peek("title")
+        if s != "" { t.title = s.clone() }
+        s = c.peek("genre")
+        if s != "" { t.genre = s.clone() }
+        s = c.peek("author")
+        if s != "" { t.author.username = s.clone() }
+        t.media.select_compatible_download(quality)
+    } else {
+        t.media.select_compatible_restream(quality)
+    }
+    let .Some(tr) = selected else { fail gostd.err("Expectation Failed") }
+
+    let u = tr.get_stream(a, "", t)?
+    let url = u.value.playlist.clone() ?? fasthttp.URI {}
+
+    let disposition = "attachment; filename=\"${t.permalink}.${tr.to_ext()}\""
+    c.res.set("Content-Type", tr.mime_type)
+    c.res.set("Cache-Control", a.cfg.restream_cache_control)
+    c.res.set("Content-Disposition", disposition)
+
+    if is_download {
+        if tr.soundcloak_preset == cfg.AUDIO_MP3 {
+            download_mp3(a, mut c, t, tr, url)?
+            return
+        }
+        if is_aac(tr) {
+            download_aac(a, mut c, url)?
+            return
+        }
+    }
+
+    // just the audio file itself, means less processing overhead for us :)
+    if tr.protocol == sc.PROTOCOL_PROGRESSIVE {
+        let req = fasthttp.Request { uri: url }
+        let range_ = c.header("Range")
+        if range_ != "" { req.set("Range", range_) }
+        req.set("User-Agent", a.cfg.user_agent)
+        c.relay(req, disposition)?
+        return
+    }
+
+    let aac = is_aac(tr)
+    let r = Reader.setup(a, url, aac, if aac { .Some(t.duration.to_u32()) } else { .None })?
+    r.send(a, mut c)
+}
+
+fn download_mp3(a: app.State, mut c: fiber.Ctx, t: sc.Track, tr: sc.Transcoding, url: fasthttp.URI) needs { http.Client, std.sys.Clock, std.sys.Net } fails { gostd.Err } {
+    let tag = id3v2.Tag {}
+    tag.set_artist(t.author.username)
+    if t.genre != "" { tag.set_genre(t.genre) }
+    tag.set_title(t.title)
+
+    let artwork = gostd.replace_first(t.artwork, "t500x500", "original")
+    if artwork != "" {
+        try {
+            let resp = fetch_str(a, artwork)?
+            if resp.status == 200 { tag.add_front_cover(resp.header("Content-Type"), resp.body) }
+        } catch { gostd.Err { .. } => () }
+    }
+
+    if tr.protocol == sc.PROTOCOL_PROGRESSIVE {
+        // the injector: the tag comes before the file
+        let req = fasthttp.Request { uri: url.clone() }
+        req.set("User-Agent", a.cfg.user_agent)
+        let up = fasthttp.open(req)?
+        try {
+            let out = c.start_stream(.None)?
+            if !c.is_head() { out.write(tag.bytes().view_of())? }
+            c.pump(mut up, out)?
+            out.finish()?
+        } catch { _ => c.res.close = true }
+        up.close()
+        return
+    }
+
+    let r = Reader.setup(a, url, false, .None)?
+    r.leftover = tag.bytes()
+    r.send(a, mut c)
+}
+
+// has_moov looks for the box that mp4meta.ReadMP4 needs
+fn has_moov(b: [u8]) -> bool {
+    let at: u64 = 0
+    while at + 8 <= b.len() {
+        let size = b[at].to_u64() * 16_777_216 + b[at + 1].to_u64() * 65_536 + b[at + 2].to_u64() * 256 + b[at + 3].to_u64()
+        if b[at + 4] == 'm' && b[at + 5] == 'o' && b[at + 6] == 'o' && b[at + 7] == 'v' { return true }
+        if size < 8 { return false }
+        at += size
+    }
+    false
+}
+
+// download_aac: mp4meta cannot save the first part of an HLS stream, because that part has no mdat box.
+// the Go code ignores this error, so the file starts with the second part and has no tags.
+// for a file that plays, put `r.leftover.push_bytes(first)` after the check of the moov box
+fn download_aac(a: app.State, mut c: fiber.Ctx, url: fasthttp.URI) needs { http.Client, std.sys.Clock, std.sys.Net } fails { gostd.Err } {
+    let r = Reader.setup(a, url, true, .None)?
+    if r.parts.is_empty() { fail gostd.err("runtime error: index out of range [0] with length 0") }
+    let first = fetch_str(a, r.parts[0])?.body
+    r.index = 1
+    if !has_moov(first) { fail gostd.err("mp4meta: missing moov box") }
+    r.send(a, mut c)
+}

@@ -1,0 +1,342 @@
+namespace cfg
+
+// You can now use a bloodcloak.json file to configure!
+// or you can specify a different path with environment variable BLOODCLOAK_CONFIG
+// the names of soundcloak (soundcloak.json, SOUNDCLOAK_CONFIG) also work, if the new ones are absent
+// it's not needed to specify every key in your config, it will use the default values for keys you haven't specified
+// all times are in seconds
+
+// // config // //
+
+pub struct Config {
+    // Default preferences. You can override those preferences in the config file, otherwise they default to values depending on your config
+    pub default_preferences: Preferences,
+    // Retrieve links users set in their profile (social media, website, etc)
+    pub get_web_profiles: bool = true,
+    // proxy images (user avatars, track/playlist covers)
+    pub proxy_images: bool = false,
+    // proxy streams (hls playlist files and track parts)
+    pub proxy_streams: bool = false,
+    // restream the HLS playlist as just a file, makes bloodcloak usable with zero JS
+    pub restream: bool = false,
+    // cache-control header of restreamed files
+    pub restream_cache_control: str = "max-age=252460800",
+    // enable /_/info endpoint (shows if some settings are enabled/disabled)
+    pub instance_info: bool = true,
+    // time-to-live for clientid cache
+    pub client_id_ttl: i64 = 14_400,
+    // time-to-live for user profile cache
+    pub user_ttl: i64 = 1_200,
+    // delay between cleanup of user cache
+    pub user_cache_clean_delay: i64 = 300,
+    // time-to-live for track cache
+    pub track_ttl: i64 = 1_200,
+    // delay between cleanup of track cache
+    pub track_cache_clean_delay: i64 = 300,
+    // time-to-live for playlist cache
+    pub playlist_ttl: i64 = 1_200,
+    // delay between cleanup of playlist cache
+    pub playlist_cache_clean_delay: i64 = 300,
+    // user agent for the requests to soundcloud
+    pub user_agent: str = "Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0",
+    // override the extractor
+    pub client_id: str = "",
+    // enable api
+    pub enable_api: bool = false,
+    // not supported by the blood http client: the server refuses to start if this is set
+    pub soundcloud_api_proxy: str = "",
+    // accepted, no effect in the port
+    pub dial_dual_stack: bool = false,
+    // accepted, no effect in the port: blood sends its own TLS 1.3 hello
+    pub spoof_tls: bool = true,
+    // you can use accounts with go+ to get 256k aac quality. more than one token: round-robin
+    pub account_tokens: Vec<str> = [],
+    // use above tokens for the /_/api/v2 as well (if enabled)
+    pub use_tokens_in_api: bool = false,
+    // can be tcp4 (bind to ipv4 address), tcp6 (bind to ipv6 address) or unix (bind to unix socket)
+    pub network: str = "tcp4",
+    // run bloodcloak on this address (localhost:4664 by default)
+    pub addr: str = ":4664",
+    // unix socket perms wow
+    pub unix_socket_perms: u32 = 0o775,
+    // accepted, no effect in the port: one process uses all cores
+    pub prefork: bool = false,
+    // use X-Forwarded-* headers ONLY when ip is in TrustedProxies list
+    pub trusted_proxy_check: bool = true,
+    // list of ips or ip ranges of trusted proxies (check above)
+    pub trusted_proxies: Vec<str> = [],
+    // accepted, only gives the warning of the original
+    pub codegen_config: bool = false,
+    // use static files embedded in binary
+    pub embed_files: bool = true,
+    // instances to show if ratelimited/error
+    pub recommended_instances: Vec<str> = [],
+    // fetch instances from a list and show them along with the recommended instances
+    pub fetch_instances: bool = false,
+    // where to fetch them from
+    pub fetch_instances_from: str = "https://maid.zone/soundcloak/instances.json",
+    // ignore these instances during fetch
+    pub ignore_instances: Vec<str> = [],
+    // time between instance list refresh
+    pub instances_ttl: i64 = 28_800,
+    // embedded at buildtime
+    pub commit: str = COMMIT,
+    pub repo: str = REPO,
+    // generated at runtime
+    pub commit_url: str = "unknown",
+}
+
+fn boolean(s: str) -> bool { gostd.lower(s).trim_matches(" ") == "true" }
+
+pub struct BadConfig { pub msg: str }
+
+fn int(s: str) -> i64 fails { BadConfig } {
+    try { s.parse_i64()? } catch {
+        std.Malformed { .. } => fail BadConfig { msg: "strconv.ParseInt: parsing ${std.text.fmt_quoted(s)}: invalid syntax" },
+        std.Overflow { .. } => fail BadConfig { msg: "strconv.ParseInt: parsing ${std.text.fmt_quoted(s)}: value out of range" },
+    }
+}
+
+// perms = strconv.ParseUint(s, 0, 32)
+fn perms(s: str) -> u32 fails { BadConfig } {
+    let radix: u64 = 10
+    let i: u64 = 0
+    if s.starts_with("0x") || s.starts_with("0X") {
+        radix = 16
+        i = 2
+    } else if s.starts_with("0o") || s.starts_with("0O") {
+        radix = 8
+        i = 2
+    } else if s.starts_with("0b") || s.starts_with("0B") {
+        radix = 2
+        i = 2
+    } else if s.starts_with("0") && s.len() > 1 {
+        radix = 8
+        i = 1
+    }
+    let v: u64 = 0
+    if i == s.len() { fail BadConfig { msg: "strconv.ParseUint: parsing ${std.text.fmt_quoted(s)}: invalid syntax" } }
+    while i < s.len() {
+        let d = (fasthttp.hex2int(s.byte(i)) ?? 255u8).to_u64()
+        if d >= radix { fail BadConfig { msg: "strconv.ParseUint: parsing ${std.text.fmt_quoted(s)}: invalid syntax" } }
+        v = v * radix + d
+        if v > 0xffff_ffff { fail BadConfig { msg: "strconv.ParseUint: parsing ${std.text.fmt_quoted(s)}: value out of range" } }
+        i += 1
+    }
+    v.to_u32()
+}
+
+fn str_list(s: str) -> Vec<str> fails { std.json.Bad } {
+    gostd.json.str_list(std.json.Cursor.new(std.bytes.of_str(s)))?
+}
+
+fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+fn from_env(mut c: Config) needs { std.sys.Env, std.sys.Stdio } fails { BadConfig, std.json.Bad } {
+    let e = env("DEFAULT_PREFERENCES")
+    let loaded: Option<LoadedPreferences> = .None
+    if e != "" {
+        loaded = .Some(LoadedPreferences.decode(std.json.Cursor.new(std.bytes.of_str(e)))?)
+    }
+
+    e = env("GET_WEB_PROFILES")
+    if e != "" { c.get_web_profiles = boolean(e) }
+
+    e = env("PROXY_IMAGES")
+    if e != "" { c.proxy_images = boolean(e) }
+
+    e = env("PROXY_STREAMS")
+    if e != "" { c.proxy_streams = boolean(e) }
+
+    e = env("RESTREAM")
+    if e != "" { c.restream = boolean(e) }
+
+    e = env("RESTREAM_CACHE_CONTROL")
+    if e != "" { c.restream_cache_control = e.clone() }
+
+    e = env("INSTANCE_INFO")
+    if e != "" { c.instance_info = boolean(e) }
+
+    e = env("CLIENT_ID_TTL")
+    if e != "" { c.client_id_ttl = int(e)? }
+
+    e = env("USER_TTL")
+    if e != "" { c.user_ttl = int(e)? }
+
+    e = env("USER_CACHE_CLEAN_DELAY")
+    if e != "" { c.user_cache_clean_delay = int(e)? }
+
+    e = env("TRACK_TTL")
+    if e != "" { c.track_ttl = int(e)? }
+
+    e = env("TRACK_CACHE_CLEAN_DELAY")
+    if e != "" { c.track_cache_clean_delay = int(e)? }
+
+    e = env("PLAYLIST_TTL")
+    if e != "" { c.playlist_ttl = int(e)? }
+
+    e = env("PLAYLIST_CACHE_CLEAN_DELAY")
+    if e != "" { c.playlist_cache_clean_delay = int(e)? }
+
+    e = env("USER_AGENT")
+    if e != "" { c.user_agent = e.clone() }
+
+    e = env("CLIENT_ID")
+    if e != "" { c.client_id = e.clone() }
+
+    e = env("ENABLE_API")
+    if e != "" { c.enable_api = boolean(e) }
+
+    e = env("SOUNDCLOUD_API_PROXY")
+    if e != "" { c.soundcloud_api_proxy = e.clone() }
+
+    e = env("DIAL_DUAL_STACK")
+    if e != "" { c.dial_dual_stack = boolean(e) }
+
+    e = env("SPOOF_TLS")
+    if e != "" { c.spoof_tls = boolean(e) }
+
+    e = env("ACCOUNT_TOKENS")
+    if e != "" { c.account_tokens = str_list(e)? }
+
+    e = env("USE_TOKENS_IN_API")
+    if e != "" { c.use_tokens_in_api = boolean(e) }
+
+    e = env("NETWORK")
+    if e != "" { c.network = e.clone() }
+
+    e = env("ADDR")
+    if e != "" { c.addr = e.clone() }
+
+    e = env("UNIX_SOCKET_PERMS")
+    if e != "" { c.unix_socket_perms = perms(e)? }
+
+    e = env("PREFORK")
+    if e != "" { c.prefork = boolean(e) }
+
+    e = env("TRUSTED_PROXY_CHECK")
+    if e != "" { c.trusted_proxy_check = boolean(e) }
+
+    e = env("TRUSTED_PROXIES")
+    if e != "" { c.trusted_proxies = str_list(e)? }
+
+    e = env("CODEGEN_CONFIG")
+    if e != "" { c.codegen_config = boolean(e) }
+
+    e = env("EMBED_FILES")
+    if e != "" { c.embed_files = boolean(e) }
+
+    e = env("RECOMMENDED_INSTANCES")
+    if e != "" { c.recommended_instances = str_list(e)? }
+
+    e = env("FETCH_INSTANCES")
+    if e != "" { c.fetch_instances = boolean(e) }
+
+    e = env("FETCH_INSTANCES_FROM")
+    if e != "" { c.fetch_instances_from = e.clone() }
+
+    e = env("IGNORE_INSTANCES")
+    if e != "" { c.ignore_instances = str_list(e)? }
+
+    e = env("INSTANCES_TTL")
+    if e != "" { c.instances_ttl = int(e)? }
+
+    load_default_preferences(mut c, loaded ?? LoadedPreferences {})
+}
+
+fn from_json(mut c: Config, data: [u8]) needs { std.sys.Stdio } fails { std.json.Bad } {
+    let loaded: LoadedPreferences = LoadedPreferences {}
+    let it = std.json.Cursor.new(data)
+    while it.next_field()? is .Some(f) {
+        let v = f.value
+        if gostd.json.is_null(v)? { continue }
+        if gostd.json.key_is(f, "DefaultPreferences") { loaded = LoadedPreferences.decode(v)? }
+        else if gostd.json.key_is(f, "GetWebProfiles") { c.get_web_profiles = v.as_bool()? }
+        else if gostd.json.key_is(f, "ProxyImages") { c.proxy_images = v.as_bool()? }
+        else if gostd.json.key_is(f, "ProxyStreams") { c.proxy_streams = v.as_bool()? }
+        else if gostd.json.key_is(f, "Restream") { c.restream = v.as_bool()? }
+        else if gostd.json.key_is(f, "RestreamCacheControl") { c.restream_cache_control = v.as_str()? }
+        else if gostd.json.key_is(f, "InstanceInfo") { c.instance_info = v.as_bool()? }
+        else if gostd.json.key_is(f, "ClientIDTTL") { c.client_id_ttl = v.as_i64()? }
+        else if gostd.json.key_is(f, "UserTTL") { c.user_ttl = v.as_i64()? }
+        else if gostd.json.key_is(f, "UserCacheCleanDelay") { c.user_cache_clean_delay = v.as_i64()? }
+        else if gostd.json.key_is(f, "TrackTTL") { c.track_ttl = v.as_i64()? }
+        else if gostd.json.key_is(f, "TrackCacheCleanDelay") { c.track_cache_clean_delay = v.as_i64()? }
+        else if gostd.json.key_is(f, "PlaylistTTL") { c.playlist_ttl = v.as_i64()? }
+        else if gostd.json.key_is(f, "PlaylistCacheCleanDelay") { c.playlist_cache_clean_delay = v.as_i64()? }
+        else if gostd.json.key_is(f, "UserAgent") { c.user_agent = v.as_str()? }
+        else if gostd.json.key_is(f, "ClientID") { c.client_id = v.as_str()? }
+        else if gostd.json.key_is(f, "EnableAPI") { c.enable_api = v.as_bool()? }
+        else if gostd.json.key_is(f, "SoundcloudApiProxy") { c.soundcloud_api_proxy = v.as_str()? }
+        else if gostd.json.key_is(f, "DialDualStack") { c.dial_dual_stack = v.as_bool()? }
+        else if gostd.json.key_is(f, "SpoofTLS") { c.spoof_tls = v.as_bool()? }
+        else if gostd.json.key_is(f, "AccountTokens") { c.account_tokens = gostd.json.str_list(v)? }
+        else if gostd.json.key_is(f, "UseTokensInAPI") { c.use_tokens_in_api = v.as_bool()? }
+        else if gostd.json.key_is(f, "Network") { c.network = v.as_str()? }
+        else if gostd.json.key_is(f, "Addr") { c.addr = v.as_str()? }
+        else if gostd.json.key_is(f, "UnixSocketPerms") {
+            c.unix_socket_perms = try { perms(v.as_str()?)? } catch {
+                BadConfig { msg } => {
+                    misc.log_println("failed to parse UnixSocketPerms: $msg")
+                    c.unix_socket_perms
+                }
+                e => fail e,
+            }
+        }
+        else if gostd.json.key_is(f, "Prefork") { c.prefork = v.as_bool()? }
+        else if gostd.json.key_is(f, "TrustedProxyCheck") { c.trusted_proxy_check = v.as_bool()? }
+        else if gostd.json.key_is(f, "TrustedProxies") { c.trusted_proxies = gostd.json.str_list(v)? }
+        else if gostd.json.key_is(f, "CodegenConfig") { c.codegen_config = v.as_bool()? }
+        else if gostd.json.key_is(f, "EmbedFiles") { c.embed_files = v.as_bool()? }
+        else if gostd.json.key_is(f, "RecommendedInstances") { c.recommended_instances = gostd.json.str_list(v)? }
+        else if gostd.json.key_is(f, "FetchInstances") { c.fetch_instances = v.as_bool()? }
+        else if gostd.json.key_is(f, "FetchInstancesFrom") { c.fetch_instances_from = v.as_str()? }
+        else if gostd.json.key_is(f, "IgnoreInstances") { c.ignore_instances = gostd.json.str_list(v)? }
+        else if gostd.json.key_is(f, "InstancesTTL") { c.instances_ttl = v.as_i64()? }
+    }
+    load_default_preferences(mut c, loaded)
+}
+
+// load = func init()
+pub fn load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let c = Config { default_preferences: Preferences {} }
+    load_commit(mut c)
+    let filename = "bloodcloak.json"
+    let e = env("BLOODCLOAK_CONFIG")
+    if e == "" { e = env("SOUNDCLOAK_CONFIG") }
+    if e == "FROM_ENV" {
+        try { from_env(mut c)? } catch {
+            BadConfig { msg } => {
+                misc.log_println("Warning: failed to load config from environment: $msg")
+                load_default_preferences(mut c, LoadedPreferences {})
+            }
+            std.json.Bad { .. } => {
+                misc.log_println("Warning: failed to load config from environment: invalid JSON")
+                load_default_preferences(mut c, LoadedPreferences {})
+            }
+        }
+        return c
+    }
+    if e != "" {
+        filename = e
+    } else if (try std.sys.Fs.read(filename)) is .Err(_) && (try std.sys.Fs.read("soundcloak.json")) is .Ok(_) {
+        filename = "soundcloak.json"
+    }
+
+    try {
+        let data = std.sys.Fs.read(filename)?
+        let parsed = c.clone()
+        from_json(mut parsed, data)?
+        c = move parsed
+    } catch {
+        std.sys.IoError { .. } => {
+            misc.log_println("Warning: failed to load config from $filename: open $filename: no such file or directory")
+            load_default_preferences(mut c, LoadedPreferences {})
+        }
+        std.json.Bad { .. } => {
+            misc.log_println("failed to parse config from $filename: invalid JSON")
+            load_default_preferences(mut c, LoadedPreferences {})
+        }
+    }
+    c
+}

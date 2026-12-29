@@ -1,0 +1,20 @@
+.blood/
+/bloodcloak
+
+# config (and instance-specific files)
+bloodcloak.json
+soundcloak.json
+static/instance/*
+
+# external js modules
+static/external/*
+
+# written by build.sh
+lib/static_files/data.blood
+lib/cfg/build_info.blood
+
+!.gitkeep
+
+# cloudflare
+node_modules
+.wrangler

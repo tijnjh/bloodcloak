@@ -1,0 +1,25 @@
+namespace templates
+
+// the parts of the templ runtime that the templates use
+
+// push_url = an attribute with a plain string as URL: a protocol that is not safe is refused
+pub fn push_url(mut o: std.bytes.Bytes, s: str) {
+    gostd.html.push_escape(mut o, if is_safe(s) { s } else { "about:invalid#TemplFailedSanitizationURL" })
+}
+
+fn is_safe(s: str) -> bool {
+    match gostd.index(s, ":") {
+        .None => true,
+        .Some(i) => {
+            let p = gostd.lower(gostd.sub(s, 0, i))
+            p.contains("/") || p == "http" || p == "https" || p == "mailto" || p == "tel" || p == "ftp" || p == "ftps"
+        }
+    }
+}
+
+// path_unescape gives the error in the form of templ, with the position in tags.templ
+fn path_unescape(s: str, line: u32, col: u32) -> str fails { gostd.Err } {
+    try { gostd.url.path_unescape(s)? } catch {
+        gostd.url.Error { msg } => fail gostd.err("templates/tags.templ: error at line $line, col $col: $msg"),
+    }
+}

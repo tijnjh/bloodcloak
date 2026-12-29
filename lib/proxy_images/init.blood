@@ -1,0 +1,25 @@
+namespace proxy_images
+
+pub fn images(a: app.State, mut c: fiber.Ctx) needs { http.Client, std.sys.Net, std.sys.Clock } fails { gostd.Err } {
+    let url = c.peek("url")
+    if url == "" { fail gostd.err("Bad Request") }
+
+    let parsed = try { fasthttp.URI.parse_str(url)? } catch { fasthttp.InvalidUri { msg } => fail gostd.err(msg) }
+    let h = parsed.host.clone()
+    if h.len() > 11 && !h.ends_with(".sndcdn.com") { fail gostd.err("Bad Request") }
+
+    if h == "" { fail gostd.err("runtime error: index out of range [0] with length 0") }
+    if h.starts_with("i") {
+        parsed.host = cfg.IMAGE_CDN
+    } else if h.starts_with("al") {
+        // the Go client always connects to this host
+        parsed.host = "al.sndcdn.com"
+    } else {
+        fail gostd.nil_deref()
+    }
+    parsed.scheme = "https"
+
+    let req = fasthttp.Request { uri: move parsed }
+    req.set("User-Agent", a.cfg.user_agent)
+    c.relay(req, "")?
+}

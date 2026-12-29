@@ -1,0 +1,597 @@
+namespace sc
+
+// Functions/structures related to tracks
+
+pub fn err_incompatible_stream() -> gostd.Err { gostd.err("incompatible stream") }
+pub fn err_no_url() -> gostd.Err { gostd.err("no url") }
+
+pub struct Track {
+    pub isrc: str = "",
+    pub upc_or_ean: str = "",
+    pub iswc: str = "",
+    pub artwork: str = "",
+    pub created_at: str = "",
+    pub description: str = "",
+    pub genre: str = "",
+    pub kind: str = "", // should always be "track"!
+    pub last_modified: str = "",
+    pub license: str = "",
+    pub permalink: str = "",
+    pub tag_list: str = "",
+    pub title: str = "",
+    pub id: str = "",
+    pub authorization: str = "",
+    pub policy: str = "",
+    pub station: str = "",
+    pub waveform: str = "",
+    pub media: Media = Media {},
+    pub author: User = User {},
+    pub comments: i64 = 0,
+    pub likes: i64 = 0,
+    pub played: i64 = 0,
+    pub reposted: i64 = 0,
+    pub duration: i64 = 0,
+}
+
+pub const POLICY_MONETIZE: str = "MONETIZE" // seems like only certain countries get this policy? sometimes protected by widevine and fairplay
+pub const POLICY_BLOCK: str = "BLOCK" // not available (in your country)
+pub const POLICY_SNIP: str = "SNIP" // 30-second snippet available
+pub const POLICY_ALLOW: str = "ALLOW" // all good
+
+pub const PROTOCOL_HLS: str = "hls"
+pub const PROTOCOL_PROGRESSIVE: str = "progressive"
+pub const PROTOCOL_CTR_ENCRYPTED_HLS: str = "ctr-encrypted-hls" // google's widevine && microsoft playready
+pub const PROTOCOL_CBC_ENCRYPTED_HLS: str = "cbc-encrypted-hls" // apple's fairplay
+
+pub struct Transcoding {
+    pub url: str = "",
+    pub preset: str = "",
+    pub protocol: str = "",
+    pub mime_type: str = "",
+    pub quality: str = "",
+    pub soundcloak_preset: str = "",
+    pub legacy: bool = false,
+}
+
+fn decode_transcoding(c: std.json.Cursor) -> Transcoding fails { std.json.Bad } {
+    let t = Transcoding {}
+    if gostd.json.is_null(c)? { return t }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        let v = f.value
+        if gostd.json.is_null(v)? { continue }
+        if f.key_eq("url") { t.url = gostd.json.text(v)? }
+        else if f.key_eq("preset") { t.preset = gostd.json.text(v)? }
+        else if f.key_eq("quality") { t.quality = gostd.json.text(v)? }
+        else if f.key_eq("is_legacy_transcoding") { t.legacy = gostd.json.boolean(v)? }
+        else if f.key_eq("format") {
+            let o = v
+            while o.next_field()? is .Some(g) {
+                if g.key_eq("protocol") { t.protocol = gostd.json.text(g.value)? }
+                else if g.key_eq("mime_type") { t.mime_type = gostd.json.text(g.value)? }
+            }
+        }
+    }
+    t
+}
+
+pub fn Transcoding.has_drm(t: Transcoding) -> bool {
+    t.protocol == PROTOCOL_CTR_ENCRYPTED_HLS || t.protocol == PROTOCOL_CBC_ENCRYPTED_HLS
+}
+
+pub fn Transcoding.slug(t: Transcoding, tr: Track) -> str {
+    "${tr.author.permalink}/${tr.permalink}/${t.quality}/${t.preset}/${t.protocol}"
+}
+
+pub fn Transcoding.to_ext(t: Transcoding) -> str {
+    match t.soundcloak_preset {
+        "aac_hq" => "m4a",
+        "aac" => "m4a",
+        "aac_lq" => "m4a",
+        "mpeg" => "mp3",
+        _ => "",
+    }
+}
+
+pub struct Media { pub transcodings: Vec<Transcoding> = [] }
+
+pub struct Stream {
+    pub url: str = "",
+    pub license: str = "",
+}
+
+pub struct Comment {
+    pub kind: str = "", // "comment"
+    pub body: str = "",
+    pub author: User = User {},
+    pub timestamp: i64 = 0,
+}
+
+impl Decode for Comment {
+    fn decode(c: std.json.Cursor) -> Comment fails { std.json.Bad } {
+        let p = Comment {}
+        if gostd.json.is_null(c)? { return p }
+        let it = c
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("kind") { p.kind = gostd.json.text(f.value)? }
+            else if f.key_eq("body") { p.body = gostd.json.text(f.value)? }
+            else if f.key_eq("user") { p.author = User.decode(f.value)? }
+            else if f.key_eq("timestamp") { p.timestamp = gostd.json.int(f.value)? }
+        }
+        p
+    }
+}
+
+impl Decode for Track {
+    fn decode(c: std.json.Cursor) -> Track fails { std.json.Bad } {
+        let t = Track {}
+        if gostd.json.is_null(c)? { return t }
+        let it = c
+        while it.next_field()? is .Some(f) {
+            let v = f.value
+            if gostd.json.is_null(v)? { continue }
+            if f.key_eq("publisher_metadata") {
+                let o = v
+                while o.next_field()? is .Some(g) {
+                    if g.key_eq("isrc") { t.isrc = gostd.json.text(g.value)? }
+                    else if g.key_eq("upc_or_ean") { t.upc_or_ean = gostd.json.text(g.value)? }
+                    else if g.key_eq("iswc") { t.iswc = gostd.json.text(g.value)? }
+                }
+            }
+            else if f.key_eq("artwork_url") { t.artwork = gostd.json.text(v)? }
+            else if f.key_eq("created_at") { t.created_at = gostd.json.text(v)? }
+            else if f.key_eq("description") { t.description = gostd.json.text(v)? }
+            else if f.key_eq("genre") { t.genre = gostd.json.text(v)? }
+            else if f.key_eq("kind") { t.kind = gostd.json.text(v)? }
+            else if f.key_eq("last_modified") { t.last_modified = gostd.json.text(v)? }
+            else if f.key_eq("license") { t.license = gostd.json.text(v)? }
+            else if f.key_eq("permalink") { t.permalink = gostd.json.text(v)? }
+            else if f.key_eq("tag_list") { t.tag_list = gostd.json.text(v)? }
+            else if f.key_eq("title") { t.title = gostd.json.text(v)? }
+            else if f.key_eq("id") { t.id = gostd.json.number(v)? }
+            else if f.key_eq("track_authorization") { t.authorization = gostd.json.text(v)? }
+            else if f.key_eq("policy") { t.policy = gostd.json.text(v)? }
+            else if f.key_eq("station_permalink") { t.station = gostd.json.text(v)? }
+            else if f.key_eq("waveform_url") { t.waveform = gostd.json.text(v)? }
+            else if f.key_eq("media") {
+                let o = v
+                while o.next_field()? is .Some(g) {
+                    if g.key_eq("transcodings") && !gostd.json.is_null(g.value)? {
+                        let el = g.value
+                        while el.next_elem()? is .Some(e) { t.media.transcodings.push(decode_transcoding(e)?) }
+                    }
+                }
+            }
+            else if f.key_eq("user") { t.author = User.decode(v)? }
+            else if f.key_eq("comment_count") { t.comments = gostd.json.int(v)? }
+            else if f.key_eq("likes_count") { t.likes = gostd.json.int(v)? }
+            else if f.key_eq("playback_count") { t.played = gostd.json.int(v)? }
+            else if f.key_eq("reposts_count") { t.reposted = gostd.json.int(v)? }
+            else if f.key_eq("full_duration") { t.duration = gostd.json.int(v)? }
+        }
+        t
+    }
+}
+
+fn decode_tracks(c: std.json.Cursor) -> Vec<Track> fails { std.json.Bad } {
+    let out: Vec<Track> = []
+    if gostd.json.is_null(c)? { return out }
+    let it = c
+    while it.next_elem()? is .Some(e) { out.push(Track.decode(e)?) }
+    out
+}
+
+const MP4: str = "audio/mp4; codecs=\"mp4a.40.2\""
+
+// Slot is one case of the switches in the Go code. aac_256k has an evil legacy twin (HqLegacy), new preferred (i guess)
+@derive(Eq)
+enum Slot { Hq, HqLegacy, Aac, Lq, Mp3, HqProgressive, Mp3Progressive }
+
+fn Transcoding.slot(t: Transcoding, hls: str) -> Option<Slot> {
+    if t.protocol == hls {
+        if t.preset == "aac_256k" { return .Some(.Hq) }
+        if t.preset == "aac_160k" { return .Some(.Aac) }
+        if t.preset == "aac_96k" { return .Some(.Lq) }
+        if t.mime_type == MP4 { return .Some(.HqLegacy) }
+        if t.mime_type == "audio/mpeg" { return .Some(.Mp3) }
+    } else if t.protocol == PROTOCOL_PROGRESSIVE {
+        if t.mime_type == MP4 { return .Some(.HqProgressive) }
+        if t.mime_type == "audio/mpeg" { return .Some(.Mp3Progressive) }
+    }
+    .None
+}
+
+fn Slot.preset(s: Slot) -> str {
+    match s {
+        .Hq => cfg.AUDIO_AAC_HQ,
+        .HqLegacy => cfg.AUDIO_AAC_HQ,
+        .HqProgressive => cfg.AUDIO_AAC_HQ,
+        .Aac => cfg.AUDIO_AAC,
+        .Lq => cfg.AUDIO_AAC_LQ,
+        .Mp3 => cfg.AUDIO_MP3,
+        .Mp3Progressive => cfg.AUDIO_MP3,
+    }
+}
+
+// select gives the first transcoding of the best slot. order starts with the best slot
+fn Media.select(m: Media, hls: str, order: Vec<Slot>) -> Option<Transcoding> {
+    for want in order {
+        for t in m.transcodings {
+            if t.slot(hls) is .Some(s) && s == want {
+                let r = t.clone()
+                r.soundcloak_preset = s.preset()
+                return .Some(r)
+            }
+        }
+    }
+    .None
+}
+
+// aac_hq - aac_256k, aac_160k, mp3,      aac_96k
+// aac    - aac_160k, aac_256k, mp3,      aac_96k
+// mpeg   - mp3,      aac_256k, aac_160k, aac_96k
+// aac_lq - aac_96k,  mp3,      aac_160k, aac_256k
+
+// progressive preferred over hls
+pub fn Media.select_compatible_restream(m: Media, mode: str) -> Option<Transcoding> {
+    let order: Vec<Slot> = match mode {
+        "aac_hq" => [.Hq, .HqProgressive, .HqLegacy, .Aac, .Mp3Progressive, .Mp3, .Lq],
+        "aac" => [.Aac, .Hq, .HqProgressive, .HqLegacy, .Mp3Progressive, .Mp3, .Lq],
+        "mpeg" => [.Mp3Progressive, .Mp3, .Hq, .HqProgressive, .HqLegacy, .Aac, .Lq],
+        "aac_lq" => [.Lq, .Mp3Progressive, .Mp3, .Aac, .Hq, .HqLegacy, .HqProgressive],
+        _ => [],
+    }
+    m.select(PROTOCOL_HLS, order)
+}
+
+// progressive preferred over hls except for aac_256k because mp4 metadata isnt as simple to inject like mp3
+pub fn Media.select_compatible_download(m: Media, mode: str) -> Option<Transcoding> {
+    let order: Vec<Slot> = match mode {
+        "aac_hq" => [.Hq, .HqLegacy, .Aac, .Mp3Progressive, .Mp3, .Lq],
+        "aac" => [.Aac, .Hq, .HqLegacy, .Mp3Progressive, .Mp3, .Lq],
+        "mpeg" => [.Mp3Progressive, .Mp3, .Hq, .HqLegacy, .Aac, .Lq],
+        "aac_lq" => [.Lq, .Mp3Progressive, .Mp3, .Aac, .Hq, .HqLegacy],
+        _ => [],
+    }
+    m.select(PROTOCOL_HLS, order)
+}
+
+fn hls_order(mode: str) -> Vec<Slot> {
+    match mode {
+        "aac_hq" => [.Hq, .HqLegacy, .Aac, .Mp3, .Lq],
+        "aac" => [.Aac, .Hq, .HqLegacy, .Mp3, .Lq],
+        "mpeg" => [.Mp3, .Hq, .HqLegacy, .Aac, .Lq],
+        "aac_lq" => [.Lq, .Mp3, .Aac, .Hq, .HqLegacy],
+        _ => [],
+    }
+}
+
+pub fn Media.select_compatible_hls(m: Media, mode: str) -> Option<Transcoding> { m.select(PROTOCOL_HLS, hls_order(mode)) }
+
+// this picks only stuff with drm
+pub fn Media.select_compatible_hls_drm(m: Media, mode: str) -> Option<Transcoding> { m.select(PROTOCOL_CTR_ENCRYPTED_HLS, hls_order(mode)) }
+
+pub fn Media.select_compatible_progressive(m: Media, prefs: cfg.Preferences) -> Option<Transcoding> {
+    if prefs.progressive_audio == cfg.AUDIO_AAC_HQ {
+        m.select(PROTOCOL_HLS, [.HqProgressive, .Mp3Progressive])
+    } else {
+        m.select(PROTOCOL_HLS, [.Mp3Progressive, .HqProgressive])
+    }
+}
+
+pub fn Media.has_drm(m: Media) -> bool {
+    for t in m.transcodings {
+        if t.has_drm() { return true }
+    }
+    false
+}
+
+pub fn Media.select_compatible_any_hls(m: Media, prefs: cfg.Preferences) -> Option<Transcoding> {
+    if prefs.drm {
+        let t = m.select_compatible_hls_drm(prefs.hls_audio)
+        if t is .Some(_) { return t }
+    }
+    m.select_compatible_hls(prefs.hls_audio)
+}
+
+pub fn get_track(a: app.State, permalink: str) -> Track needs { http.Client, std.sys.Clock } fails { gostd.Err } {
+    if cache_get(a.tracks, permalink) is .Some(t) { return t.clone() }
+
+    let data = resolve(a, permalink)?
+    let t = try { Track.decode(std.json.Cursor.new(data))? } catch { std.json.Bad { .. } => fail wrap(BAD_JSON, "resolve", 200, CAUSE_PARSE) }
+
+    if t.kind != "track" { fail err_kind_not_correct() }
+
+    t.fix(true)
+    t.author.fix(a, false)
+
+    cache_put(a.tracks, permalink, t, a.cfg.track_ttl)
+    t
+}
+
+fn count_slashes(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '/' { n += 1 }
+    }
+    n
+}
+
+fn trim_one_slash(s: str) -> str {
+    if s.ends_with("/") { gostd.sub(s, 0, s.len() - 1) } else { s.clone() }
+}
+
+// Currently supports:
+// http/https links:
+// - api.soundcloud.com/tracks/<id> (api-v2 subdomain also supported)
+// - soundcloud.com/<user>/<track>
+//
+// plain permalink/id:
+// - <user>/<track>
+// - <id>
+pub fn get_arbitrary_track(a: app.State, data_in: str) -> Track needs { http.Client, std.sys.Clock } fails { gostd.Err } {
+    let data = data_in.clone()
+    if data.len() > 8 && (data.starts_with("https://") || data.starts_with("http://")) {
+        let u = try { gostd.url.parse(data)? } catch { gostd.url.Error { msg } => fail gostd.err(msg) }
+        if (u.host == "api.soundcloud.com" || u.host == "api-v2.soundcloud.com") && u.path.len() > 8 && u.path.starts_with("/tracks/") {
+            return get_track_by_id(a, gostd.sub(u.path, 8, u.path.len()))?
+        }
+
+        if u.host == "soundcloud.com" {
+            if u.path.len() < 4 { fail err_no_url() }
+            let path = trim_one_slash(gostd.sub(u.path, 1, u.path.len()))
+            if count_slashes(path) != 1 { fail err_kind_not_correct() }
+            return get_track(a, path)?
+        }
+    }
+
+    let valid = true
+    for i in 0..data.len() {
+        if data.byte(i) < '0' || data.byte(i) > '9' {
+            valid = false
+            break
+        }
+    }
+    if valid { return get_track_by_id(a, data)? }
+
+    // this part should be at the end since it manipulates data
+    if data.len() < 4 { fail err_no_url() }
+    if data.starts_with("/") { data = gostd.sub(data, 1, data.len()) }
+    data = trim_one_slash(data)
+    if count_slashes(data) == 1 { return get_track(a, data)? }
+
+    // failed to find a data point
+    fail err_kind_not_correct()
+}
+
+fn track_page(a: app.State, prefs: cfg.Preferences, uri: fasthttp.URI) -> Paginated<Track> needs { http.Client } fails { gostd.Err } {
+    let p: Paginated<Track> = fetch_page(a, uri, true)?
+    for t in mut p.collection {
+        t.fix(false)
+        t.postfix(a, prefs)
+    }
+    p
+}
+
+pub fn search_tracks(a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Track> needs { http.Client } fails { gostd.Err } {
+    track_page(a, prefs, base_uri_args("/search/tracks", args))?
+}
+
+pub fn get_tracks(a: app.State, ids: str) -> Vec<Track> needs { http.Client } fails { gostd.Err } {
+    let uri = base_uri("/tracks")
+    uri.set_arg("ids", ids)
+    let resp = fasthttp.do_with_retry(api_request(a, uri))?
+    let res = try { decode_tracks(std.json.Cursor.new(resp.data()))? } catch { std.json.Bad { .. } => fail gostd.err(BAD_JSON) }
+    for t in mut res { t.fix(false) }
+    res
+}
+
+pub struct CachedStream {
+    pub playlist: Option<fasthttp.URI> = .None,
+    pub base: Option<fasthttp.URI> = .None,
+    pub legacy_hls_aac_init: Option<fasthttp.URI> = .None,
+    pub license: str = "",
+    pub fresh_base: bool = false,
+}
+
+fn decode_stream(c: std.json.Cursor) -> Stream fails { std.json.Bad } {
+    let s = Stream {}
+    if gostd.json.is_null(c)? { return s }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        if f.key_eq("url") { s.url = gostd.json.text(f.value)? }
+        else if f.key_eq("licenseAuthToken") { s.license = gostd.json.text(f.value)? }
+    }
+    s
+}
+
+fn Transcoding.fetch_stream(tr: Transcoding, a: app.State, t: Track, hi: str) -> Stream needs { http.Client } fails { gostd.Err } {
+    let uri = try { fasthttp.URI.parse_str(tr.url)? } catch { fasthttp.InvalidUri { msg } => fail gostd.err(msg) }
+    let req = api_request(a, uri)
+    req.uri.set_arg("track_authorization", t.authorization)
+
+    let resp = fasthttp.do_with_retry(req)?
+    if resp.status != 200 { fail d_err(hi, resp.status, CAUSE_STATUS) }
+
+    let st = try { decode_stream(std.json.Cursor.new(resp.data()))? } catch { std.json.Bad { .. } => fail wrap(BAD_JSON, hi, resp.status, CAUSE_PARSE) }
+    if st.url == "" { fail d_err(hi, resp.status, CAUSE_NO_STREAM_URL) }
+    st
+}
+
+pub fn Transcoding.get_stream(tr: Transcoding, a: app.State, slug_in: str, t: Track) -> app.Cached<CachedStream> needs { http.Client, std.sys.Clock } fails { gostd.Err } {
+    let hi = "transcoding.getstream"
+    let slug = if slug_in == "" { tr.slug(t) } else { slug_in.clone() }
+
+    let hit = std.sync.Shared.with_mutex(a.streams, { mut c => c.get_cloned(slug) })
+    let s = app.Cached { value: CachedStream {}, expires: 0 }
+    if hit is .Some(h) {
+        if h.expires > fiber.now_secs() { return h.clone() }
+        s = h.clone()
+    }
+
+    let st = tr.fetch_stream(a, t, hi)?
+    s.value.license = st.license.clone()
+    s.value.playlist = .Some(try { fasthttp.URI.parse_str(st.url)? } catch { fasthttp.InvalidUri { msg } => fail wrap(msg, hi, 200, CAUSE_PARSE) })
+    s.expires = fiber.now_secs() + t.duration / 1000 + 105
+    s.value.fresh_base = true
+    store_stream(a, slug, s)
+    s
+}
+
+pub fn store_stream(a: app.State, slug: str, s: app.Cached<CachedStream>) {
+    std.sync.Shared.with_mutex(a.streams, { mut c => c.insert(slug.clone(), s.clone()) })
+}
+
+pub fn Transcoding.get_uncached_stream(tr: Transcoding, a: app.State, t: Track) -> Stream needs { http.Client } fails { gostd.Err } {
+    tr.fetch_stream(a, t, "transcoding.getuncachedstream")?
+}
+
+// the author is fixed by the callers that need it
+pub fn Track.fix(mut t: Track, large: bool) {
+    t.artwork = gostd.replace_first(t.artwork, "-large.", if large { "-t500x500." } else { "-t200x200." })
+}
+
+pub fn Track.postfix(mut t: Track, a: app.State, prefs: cfg.Preferences) {
+    if use_image_proxy(a, prefs) && t.artwork != "" { t.artwork = proxied(t.artwork) }
+}
+
+pub fn Track.format_description(t: Track) -> str {
+    let d = ""
+    if t.description != "" { d.push("${t.description}\n") }
+    d.push("${misc.humanize_number(t.likes)} ❤️ | ${misc.humanize_number(t.played)} ▶️ | ${misc.humanize_number(t.reposted)} 🔁")
+    if t.genre != "" { d.push("\nGenre: ${t.genre}") }
+    d.push("\nCreated: ${misc.try_format_rfc3339(t.created_at)}\nLast modified: ${misc.try_format_rfc3339(t.last_modified)}")
+    if t.tag_list != "" { d.push("\nTags: ${tag_list_parser(t.tag_list)}") }
+    d
+}
+
+pub fn get_track_by_id(a: app.State, id: str) -> Track needs { http.Client, std.sys.Clock } fails { gostd.Err } {
+    let hit: Option<Track> = std.sync.Shared.with_mutex(a.tracks, { mut c =>
+        let r: Option<Track> = .None
+        for cell in c.values_view() {
+            if cell.value.id == id {
+                r = .Some(cell.value.clone())
+                break
+            }
+        }
+        r
+    })
+    if hit is .Some(t) { return t.clone() }
+
+    let resp = fasthttp.do_with_retry(api_request(a, base_uri("/tracks/$id")))?
+    let t = try { Track.decode(std.json.Cursor.new(resp.data()))? } catch { std.json.Bad { .. } => fail gostd.err(BAD_JSON) }
+
+    if t.kind != "track" { fail err_kind_not_correct() }
+
+    t.fix(true)
+    t.author.fix(a, false)
+
+    cache_put(a.tracks, "${t.author.permalink}/${t.permalink}", t, a.cfg.track_ttl)
+    t
+}
+
+pub fn Track.href(t: Track) -> str { "/${t.author.permalink}/${t.permalink}" }
+
+pub fn recent_tracks(a: app.State, prefs: cfg.Preferences, tag: str, args: str) -> Paginated<Track> needs { http.Client } fails { gostd.Err } {
+    track_page(a, prefs, base_uri_args("/recent-tracks/$tag", args))?
+}
+
+fn Track.base_uri(t: Track, subpath: str, args: str) -> fasthttp.URI { base_uri_args("/tracks/${t.id}/$subpath", args) }
+
+pub fn Track.get_related(t: Track, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Track> needs { http.Client } fails { gostd.Err } {
+    track_page(a, prefs, t.base_uri("related", args))?
+}
+
+pub fn Track.get_playlists(t: Track, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Playlist> needs { http.Client } fails { gostd.Err } {
+    playlist_page(a, prefs, t.base_uri("playlists_without_albums", args))?
+}
+
+pub fn Track.get_albums(t: Track, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Playlist> needs { http.Client } fails { gostd.Err } {
+    playlist_page(a, prefs, t.base_uri("albums", args))?
+}
+
+pub fn Track.get_comments(t: Track, a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<Comment> needs { http.Client } fails { gostd.Err } {
+    let p: Paginated<Comment> = fetch_page(a, t.base_uri("comments", args), true)?
+    for c in mut p.collection {
+        c.author.fix(a, false)
+        c.author.postfix(a, prefs)
+    }
+    p
+}
+
+fn decode_waveform(c: std.json.Cursor) -> (Vec<u64>, u64) fails { std.json.Bad } {
+    let samples: Vec<u64> = []
+    let height: u64 = 0
+    let it = c
+    while it.next_field()? is .Some(f) {
+        if gostd.json.is_null(f.value)? { continue }
+        if f.key_eq("samples") {
+            let el = f.value
+            while el.next_elem()? is .Some(e) { samples.push(gostd.json.uint(e)?) }
+        } else if f.key_eq("height") {
+            height = gostd.json.uint(f.value)?
+        }
+    }
+    (move samples, height)
+}
+
+// render_waveform writes nothing if a step fails
+pub fn Track.render_waveform(t: Track, a: app.State, mut o: std.bytes.Bytes) needs { http.Client } {
+    if t.waveform == "" { return }
+    let (samples, height) = try {
+        let req = generic_request(a, t.waveform)?
+        decode_waveform(std.json.Cursor.new(fasthttp.do_with_retry(req)?.data()))?
+    } catch { _ => return }
+    if samples.is_empty() || height == 0 { return }
+
+    o.push_str("<svg class=\"waveform\" viewBox=\"0 0 200 100\" preserveAspectRatio=\"none\"><defs><clipPath id=\"wf-p\"><rect x=\"0\" y=\"0\" width=\"0\" height=\"100\"/></clipPath></defs><path d=\"")
+    let target_bars: u64 = 200
+    let center: u64 = 50 // svgHeight / 2
+
+    let step = std.num.max(samples.len() / target_bars, 1)
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < samples.len() && count < target_bars {
+        let h = std.num.max(samples[i].wrapping_mul(center) / height, 1)
+        o.push_str("M$count,${center.wrapping_sub(h)}V${center.wrapping_add(h)}")
+        count += 1
+        i += step
+    }
+    o.push_str("\" fill=\"none\" stroke-width=\"0.6\"/></svg>")
+}
+
+pub struct DisabledFormats {
+    pub aac_hq: bool = true,
+    pub aac: bool = true,
+    pub mp3: bool = true,
+    pub aac_lq: bool = true,
+}
+
+pub fn DisabledFormats.get(d: DisabledFormats, name: str) -> bool {
+    match name {
+        "aac_hq" => d.aac_hq,
+        "aac" => d.aac,
+        "mpeg" => d.mp3,
+        "aac_lq" => d.aac_lq,
+        _ => false,
+    }
+}
+
+pub fn Track.get_disabled_formats(t: Track) -> DisabledFormats {
+    let d = DisabledFormats {}
+    for tr in t.media.transcodings {
+        match tr.slot(PROTOCOL_HLS) {
+            .Some(s) => match s {
+                .Hq => d.aac_hq = false,
+                .HqLegacy => d.aac_hq = false,
+                .Aac => d.aac = false,
+                .Lq => d.aac_lq = false,
+                .Mp3 => d.mp3 = false,
+                .Mp3Progressive => d.mp3 = false,
+                .HqProgressive => (),
+            },
+            .None => (),
+        }
+    }
+    d
+}

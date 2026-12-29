@@ -1,0 +1,376 @@
+namespace sc
+
+pub const CAUSE_HTTP: str = "http dial failed"
+pub const CAUSE_PARSE: str = "response parsing failed"
+pub const CAUSE_STATUS: str = "bad response from SoundCloud"
+pub const CAUSE_NO_STREAM_URL: str = "no stream URL in response"
+
+// detailed_error = DetailedError.Error()
+pub fn detailed_error(inside: str, status: u32, cause: str, underlying: str) -> gostd.Err {
+    gostd.Err { msg: "$inside: $cause ($underlying/$status)", detailed: .Some(status) }
+}
+
+pub fn d_err(inside: str, status: u32, cause: str) -> gostd.Err { detailed_error(inside, status, cause, "") }
+
+pub fn wrap(underlying: str, inside: str, status: u32, cause: str) -> gostd.Err { detailed_error(inside, status, cause, underlying) }
+
+pub fn err_kind_not_correct() -> gostd.Err { d_err("resolve", 0, "got unexpected response") }
+
+pub const BAD_JSON: str = "invalid JSON"
+
+pub fn authorize(a: app.State, mut req: fasthttp.Request) {
+    let n = a.cfg.account_tokens.len()
+    if n == 0 { return }
+    if n == 1 {
+        req.set("Authorization", a.cfg.account_tokens[0])
+        return
+    }
+    let i = std.sync.Shared.with_mutex(a.auth_state, { mut s =>
+        s = (s + 1) % n
+        s
+    })
+    req.set("Authorization", a.cfg.account_tokens[i])
+}
+
+pub const API: str = "api-v2.soundcloud.com"
+
+// H = len("https://" + api)
+pub const H: u64 = 29
+
+const SC_VERSION: str = "<script>window.__sc_version=\""
+const SC_HYDRATION: str = "<script>window.__sc_hydration = "
+const SCRIPT: str = "<script crossorigin src=\"https://a-v2.sndcdn.com/assets/"
+const ACCEPT_ENCODING: str = "gzip, deflate, br, zstd"
+
+fn is_id(s: str) -> bool {
+    if s.len() != 32 { return false }
+    for i in 0..32 {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { return false }
+    }
+    true
+}
+
+// find_id = the regular expression  <before>([A-Za-z0-9]{32})"
+fn find_id(data: [u8], before: str) -> Option<str> {
+    let at: u64 = 0
+    while fasthttp.index_bytes(data, before, at) is .Some(i) {
+        let from = i + before.len()
+        if from + 33 <= data.len() && data[from + 32] == '"' {
+            let id = std.text.from_utf8_lossy(data[from..from + 32])
+            if is_id(id) { return .Some(id) }
+        }
+        at = i + 1
+    }
+    .None
+}
+
+fn generic_request(a: app.State, uri: str) -> fasthttp.Request fails { gostd.Err } {
+    let req = fasthttp.Request { uri: try { fasthttp.URI.parse_str(uri)? } catch { fasthttp.InvalidUri { msg } => fail gostd.err(msg) } }
+    req.set("User-Agent", a.cfg.user_agent)
+    req.set("Accept-Encoding", ACCEPT_ENCODING)
+    req
+}
+
+fn process_file(a: app.State, uri: str) -> Option<str> needs { http.Client } {
+    try {
+        let resp = fasthttp.do_with_retry_all(generic_request(a, uri)?)?
+        find_id(resp.data(), "client_id:\"")
+    } catch { gostd.Err { .. } => .None }
+}
+
+pub fn get_client_id(a: app.State) needs { http.Client } fails { gostd.Err } {
+    let resp = fasthttp.do_with_retry_all(generic_request(a, "https://soundcloud.com")?)?
+    let data = std.text.from_utf8_lossy(resp.data())
+
+    let ver = ""
+    let hydration = ""
+    let script_urls: Vec<str> = []
+    for l in data.split("\n") { // version usually comes earlier, but retest this sometimes !!!
+        if ver == "" && l.len() > SC_VERSION.len() + 11 && l.starts_with(SC_VERSION) {
+            ver = gostd.sub(l, SC_VERSION.len(), l.len() - 11)
+            if ver == std.sync.Shared.with_mutex(a.client_id, { mut c => c.version.clone() }) { return }
+        } else if hydration == "" && l.len() > SC_HYDRATION.len() + 10 && l.starts_with(SC_HYDRATION) {
+            hydration = gostd.sub(l, SC_HYDRATION.len(), l.len() - 10)
+        } else if l.len() > SCRIPT.len() + 11 && l.starts_with(SCRIPT) {
+            script_urls.push(gostd.sub(l, 25, l.len() - 11))
+        }
+    }
+
+    if ver == "" { fail gostd.err("version not found") }
+
+    // inspired a bit by 4get
+    let res = find_id(std.bytes.of_str(hydration), "{\"hydratable\":\"apiClient\",\"data\":{\"id\":\"")
+    if res is .None {
+        // fallback to searching inside JS scripts, inspired by cobalt
+        if script_urls.is_empty() { fail gostd.err("script not found") }
+        for u in script_urls {
+            res = process_file(a, u)
+            if res is .Some(_) { break }
+        }
+    }
+    let id = res ?? ""
+    if id == "" { fail gostd.err("clientid not found") }
+    std.sync.Shared.with_mutex(a.client_id, { mut c => c = app.ClientID { id: id.clone(), version: ver.clone() } })
+}
+
+// api_request makes the request that every API call sends
+pub fn api_request(a: app.State, uri: fasthttp.URI) -> fasthttp.Request {
+    let req = fasthttp.Request { uri: uri.clone() }
+    req.uri.set_arg("client_id", a.id())
+    req.set("User-Agent", a.cfg.user_agent)
+    req.set("Accept-Encoding", ACCEPT_ENCODING)
+    authorize(a, mut req)
+    req
+}
+
+pub fn base_uri(path: str) -> fasthttp.URI {
+    let u = fasthttp.URI { scheme: "https", host: API }
+    u.set_path_str(path)
+    u
+}
+
+pub fn base_uri_args(path: str, args: str) -> fasthttp.URI {
+    let u = base_uri(path)
+    u.set_query_string(std.bytes.of_str(args))
+    u
+}
+
+pub fn resolve(a: app.State, path: str) -> Vec<u8> needs { http.Client } fails { gostd.Err } {
+    let hi = "resolve"
+    let uri = base_uri("/resolve")
+    uri.set_arg("url", "https://soundcloud.com/$path")
+
+    let resp = try { fasthttp.do_with_retry(api_request(a, uri))? } catch { gostd.Err { msg, .. } => fail wrap(msg, hi, 0, CAUSE_HTTP) }
+    if resp.status != 200 { fail d_err(hi, resp.status, CAUSE_STATUS) }
+    resp.data()
+}
+
+// Decode = json.Unmarshal into a type
+pub trait Decode {
+    fn decode(c: std.json.Cursor) -> Self fails { std.json.Bad }
+}
+
+pub struct Paginated<T> {
+    pub next_href: str = "",
+    pub next: fasthttp.URI = fasthttp.URI {},
+    pub collection: Vec<T> = [],
+    pub total: i64 = 0,
+}
+
+fn Paginated.unmarshal<T: Decode>(mut p: Paginated<T>, c: std.json.Cursor) fails { std.json.Bad } {
+    let it = c
+    while it.next_field()? is .Some(f) {
+        let v = f.value
+        if gostd.json.is_null(v)? { continue }
+        if f.key_eq("next_href") {
+            p.next_href = gostd.json.text(v)?
+        } else if f.key_eq("collection") {
+            let out: Vec<T> = []
+            let el = v
+            while el.next_elem()? is .Some(e) { out.push(T.decode(e)?) }
+            p.collection = move out
+        } else if f.key_eq("total_results") {
+            p.total = gostd.json.int(v)?
+        }
+    }
+}
+
+pub fn proceed<T: Decode>(a: app.State, mut p: Paginated<T>, should_unfold: bool) needs { http.Client } fails { gostd.Err } {
+    let hi = "paginated.proceed"
+    loop {
+        let old_next = p.next_href.clone()
+        let uri = if p.next_href == "" {
+            old_next = p.next.full_uri()
+            p.next.clone()
+        } else {
+            try { fasthttp.URI.parse_str(p.next_href)? } catch { fasthttp.InvalidUri { msg } => fail wrap(msg, hi, 0, CAUSE_HTTP) }
+        }
+        let req = api_request(a, uri)
+        // Go sends every request to the one API host, whatever the URL says
+        req.uri.scheme = "https"
+        req.uri.host = API
+        req.set("Accept-Language", "en-US,en;q=0.9") // you get captcha without it :)
+
+        let resp = try { fasthttp.do_with_retry(req)? } catch { gostd.Err { msg, .. } => fail wrap(msg, hi, 0, CAUSE_HTTP) }
+        if resp.status != 200 { fail d_err(hi, resp.status, CAUSE_STATUS) }
+
+        try { p.unmarshal(std.json.Cursor.new(resp.data()))? } catch {
+            std.json.Bad { .. } => fail wrap(BAD_JSON, hi, resp.status, CAUSE_PARSE),
+        }
+
+        if p.next_href == old_next { p.next_href = "" } // prevent loops of nothingness
+
+        // in soundcloud api, pagination may not immediately return you something!
+        // loading users who haven't released anything recently may require you to do a bunch of requests for nothing :/
+        // another note: in featured tracks it seems to just be forever stuck after 2-3~ pages so i added a way to disable this behaviour
+        if !(should_unfold && p.collection.is_empty() && p.next_href != "") { return }
+        // this will make sure that we actually proceed to something useful and not emptiness
+    }
+}
+
+pub fn fetch_page<T: Decode>(a: app.State, uri: fasthttp.URI, should_unfold: bool) -> Paginated<T> needs { http.Client } fails { gostd.Err } {
+    let p: Paginated<T> = Paginated { next: uri.clone() }
+    proceed(a, mut p, should_unfold)?
+    p
+}
+
+pub fn tag_list_parser(taglist: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(taglist.len() + 16)
+    let in_string = false
+    for i in 0..taglist.len() {
+        let c = taglist.byte(i)
+        if c == '"' {
+            in_string = !in_string
+        } else if !in_string && c == ' ' {
+            o.push_str(", ")
+        } else {
+            o.push_byte(c)
+        }
+    }
+    o.to_str() ?? ""
+}
+
+struct SearchSuggestion { query: str }
+
+impl Decode for SearchSuggestion {
+    fn decode(c: std.json.Cursor) -> SearchSuggestion fails { std.json.Bad } {
+        let q = ""
+        let it = c
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("query") { q = gostd.json.text(f.value)? }
+        }
+        SearchSuggestion { query: q }
+    }
+}
+
+pub fn get_search_suggestions(a: app.State, query: str) -> Vec<str> needs { http.Client } fails { gostd.Err } {
+    let uri = base_uri("/search/queries")
+    uri.set_arg("limit", "10")
+    uri.set_arg("q", query)
+    let p: Paginated<SearchSuggestion> = fetch_page(a, uri, false)?
+
+    let l: Vec<str> = [] // just so the response is a bit smaller, why not
+    for r in p.collection { l.push(r.query.clone()) }
+    l
+}
+
+// polyglot type struct lol
+pub struct UserPlaylistTrack {
+    pub kind: str = "", // "playlist" or "system-playlist" or "user" or "track"
+    pub permalink: str = "",
+
+    // User
+    pub avatar: str = "",
+    pub username: str = "",
+    pub full_name: str = "",
+
+    // Playlist/track
+    pub title: str = "",
+    pub author_permalink: str = "",
+    pub author_username: str = "",
+    pub artwork: str = "",
+
+    // Playlist
+    pub tracks: i64 = 0, // stub
+    pub track_count: i64 = 0,
+}
+
+impl Decode for UserPlaylistTrack {
+    fn decode(c: std.json.Cursor) -> UserPlaylistTrack fails { std.json.Bad } {
+        let p = UserPlaylistTrack {}
+        if gostd.json.is_null(c)? { return p }
+        let it = c
+        while it.next_field()? is .Some(f) {
+            let v = f.value
+            if gostd.json.is_null(v)? { continue }
+            if f.key_eq("kind") { p.kind = gostd.json.text(v)? }
+            else if f.key_eq("permalink") { p.permalink = gostd.json.text(v)? }
+            else if f.key_eq("avatar_url") { p.avatar = gostd.json.text(v)? }
+            else if f.key_eq("username") { p.username = gostd.json.text(v)? }
+            else if f.key_eq("full_name") { p.full_name = gostd.json.text(v)? }
+            else if f.key_eq("title") { p.title = gostd.json.text(v)? }
+            else if f.key_eq("artwork_url") { p.artwork = gostd.json.text(v)? }
+            else if f.key_eq("track_count") { p.track_count = gostd.json.int(v)? }
+            else if f.key_eq("tracks") {
+                let el = v
+                while el.next_elem()? is .Some(_) { p.tracks += 1 }
+            } else if f.key_eq("user") {
+                let u = v
+                while u.next_field()? is .Some(g) {
+                    if gostd.json.key_is(g, "Permalink") { p.author_permalink = gostd.json.text(g.value)? }
+                    else if g.key_eq("username") { p.author_username = gostd.json.text(g.value)? }
+                }
+            }
+        }
+        p
+    }
+}
+
+pub fn UserPlaylistTrack.href(p: UserPlaylistTrack) -> str {
+    match p.kind {
+        "system-playlist" => "/discover/sets/${p.permalink}",
+        "playlist" => "/${p.author_permalink}/sets/${p.permalink}",
+        "track" => "/${p.author_permalink}/${p.permalink}",
+        _ => "/${p.permalink}",
+    }
+}
+
+pub fn proxied(uri: str) -> str { "/_/proxy/images?url=${gostd.url.query_escape(uri)}" }
+
+pub fn use_image_proxy(a: app.State, prefs: cfg.Preferences) -> bool { a.cfg.proxy_images && prefs.proxy_images }
+
+pub fn UserPlaylistTrack.fix(mut p: UserPlaylistTrack, a: app.State, prefs: cfg.Preferences) {
+    if p.kind == "user" {
+        if p.avatar == "https://a1.sndcdn.com/images/default_avatar_large.png" {
+            p.avatar = ""
+        } else {
+            p.avatar = gostd.replace_first(p.avatar, "-large.", "-t200x200.")
+        }
+
+        if p.avatar != "" && use_image_proxy(a, prefs) { p.avatar = proxied(p.avatar) }
+    } else if p.artwork != "" {
+        p.artwork = gostd.replace_first(p.artwork, "-large.", "-t200x200.")
+        if use_image_proxy(a, prefs) { p.artwork = proxied(p.artwork) }
+    }
+}
+
+pub fn UserPlaylistTrack.tracks_count(p: UserPlaylistTrack) -> i64 {
+    if p.track_count != 0 { p.track_count } else { p.tracks }
+}
+
+pub fn search(a: app.State, prefs: cfg.Preferences, args: str) -> Paginated<UserPlaylistTrack> needs { http.Client } fails { gostd.Err } {
+    let p: Paginated<UserPlaylistTrack> = fetch_page(a, base_uri_args("/search", args), true)?
+    for t in mut p.collection { t.fix(a, prefs) }
+    p
+}
+
+// clean_caches removes the old entries. in Go every cache has its own ticker
+pub fn clean_users(a: app.State) needs { std.sys.Clock } { clean(a.users) }
+
+pub fn clean_tracks(a: app.State) needs { std.sys.Clock } {
+    clean(a.tracks)
+    // streams are related to tracks so same as track cache clean delay :D
+    clean(a.streams)
+}
+
+pub fn clean_playlists(a: app.State) needs { std.sys.Clock } { clean(a.playlists) }
+
+fn clean<T>(m: std.sync.Shared<std.sync.Mutex<Map<str, app.Cached<T>>>>) needs { std.sys.Clock } {
+    let now = fiber.now_secs()
+    std.sync.Shared.with_mutex(m, { mut c => c.retain({ _, v => v.expires >= now }) })
+}
+
+pub fn cache_get<T: std.Clone + std.Portable + std.Storable>(m: std.sync.Shared<std.sync.Mutex<Map<str, app.Cached<T>>>>, key: str) -> Option<T> {
+    let hit = std.sync.Shared.with_mutex(m, { mut c => c.get_cloned(key) })
+    match hit {
+        .Some(v) => .Some(v.value.clone()),
+        .None => .None,
+    }
+}
+
+pub fn cache_put<T: std.Clone + std.Portable + std.Storable>(m: std.sync.Shared<std.sync.Mutex<Map<str, app.Cached<T>>>>, key: str, value: T, ttl: i64) needs { std.sys.Clock } {
+    let k = key.clone()
+    let cell = app.Cached { value: value.clone(), expires: fiber.now_secs() + ttl }
+    std.sync.Shared.with_mutex(m, { mut c => c.insert(move k, move cell) })
+}

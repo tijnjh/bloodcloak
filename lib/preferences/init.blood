@@ -1,0 +1,196 @@
+namespace preferences
+
+const ON: str = "on"
+
+// THE GREAT OPUS MIGRATION
+fn migrate(v: Option<str>, default: str) -> str {
+    match v {
+        .None => default.clone(),
+        .Some(s) => {
+            if s == cfg.AUDIO_OPUS { cfg.AUDIO_AAC_LQ }
+            else if s == cfg.AUDIO_BEST { cfg.AUDIO_AAC }
+            else { s.clone() }
+        }
+    }
+}
+
+// apply defaults + migration code
+pub fn defaults(d: cfg.Preferences, p: cfg.LoadedPreferences) -> cfg.Preferences {
+    cfg.Preferences {
+        player: p.player.clone() ?? d.player.clone(),
+        proxy_streams: p.proxy_streams ?? d.proxy_streams,
+        fully_preload_track: p.fully_preload_track ?? d.fully_preload_track,
+        proxy_images: p.proxy_images ?? d.proxy_images,
+        parse_descriptions: p.parse_descriptions ?? d.parse_descriptions,
+        autoplay_next_track: p.autoplay_next_track ?? d.autoplay_next_track,
+        autoplay_next_related_track: p.autoplay_next_related_track ?? d.autoplay_next_related_track,
+        default_autoplay_mode: p.default_autoplay_mode.clone() ?? d.default_autoplay_mode.clone(),
+        hls_audio: migrate(p.hls_audio, d.hls_audio),
+        // they removed ogg/opus encodings from every single track, there is nothing anywhere
+        restream_audio: migrate(p.restream_audio, d.restream_audio),
+        progressive_audio: p.progressive_audio.clone() ?? d.progressive_audio.clone(),
+        // only remains mp3 and aac
+        download_audio: migrate(p.download_audio, d.download_audio),
+        show_audio: p.show_audio ?? d.show_audio,
+        search_suggestions: p.search_suggestions ?? d.search_suggestions,
+        keep_player_focus: p.keep_player_focus ?? d.keep_player_focus,
+        waveform: p.waveform ?? d.waveform,
+        drm: p.drm ?? d.drm,
+    }
+}
+
+// handrolled cookie parser
+// because the JSON in the cookie has " and ,
+pub fn get(a: app.State, c: fiber.Ctx) -> cfg.Preferences {
+    let p = cfg.LoadedPreferences {}
+    for part in c.header("Cookie").split(";") {
+        let .Some(eq) = gostd.index(part, "=") else { continue }
+        let k: u64 = 0
+        while k < eq && part.byte(k) == ' ' { k += 1 }
+        if gostd.sub(part, k, eq) != "prefs" { continue }
+        let v = std.bytes.of_str(gostd.sub(part, eq + 1, part.len()))
+        p.decode_into(std.json.Cursor.new(v)) ?? ()
+        break
+    }
+    defaults(a.cfg.default_preferences, p)
+}
+
+fn set_cookie(mut c: fiber.Ctx, value: str, same_site: str) needs { std.sys.Clock } {
+    let expires = fiber.http_date(fiber.now_secs() + 400 * 24 * 3600)
+    c.res.cookies.push("prefs=$value; expires=$expires; path=/; HttpOnly; SameSite=$same_site")
+}
+
+fn set_prefs(mut c: fiber.Ctx, p: cfg.Preferences) needs { std.sys.Clock } {
+    let o = std.bytes.Bytes.new()
+    p.push_json(mut o)
+    set_cookie(mut c, o.to_str() ?? "{}", "Strict")
+}
+
+pub fn page(a: app.State, mut c: fiber.Ctx) needs { http.Client } fails { gostd.Err } {
+    let p = get(a, c)
+    let content = std.bytes.Bytes.new()
+    templates.preferences(mut content, a, p)?
+    c.res.content_type = "text/html"
+    templates.base(mut c.res.body, p, "preferences", content, std.bytes.Bytes.new(), templates.HeaderOptions {})
+}
+
+// value gives the last value of a name. the names are case-insensitive
+fn value(form: Vec<fiber.Header>, name: str) -> str {
+    let r = ""
+    for f in form {
+        if std.text.eq_ignore_ascii_case(f.name, name) { r = f.value.clone() }
+    }
+    r
+}
+
+pub fn update(a: app.State, mut c: fiber.Ctx) needs { std.sys.Clock } {
+    let form = c.req.form_values()
+    let old = get(a, c)
+
+    if old.autoplay_next_track { old.default_autoplay_mode = value(form, "DefaultAutoplayMode") }
+    old.autoplay_next_track = value(form, "AutoplayNextTrack") == ON
+    old.autoplay_next_related_track = value(form, "AutoplayNextRelatedTrack") == ON
+    old.show_audio = value(form, "ShowAudio") == ON
+
+    if old.player != cfg.RESTREAM_PLAYER {
+        let s = value(form, "ProxyStreams")
+        if s == ON { old.proxy_streams = true } else if s == "" { old.proxy_streams = false }
+    }
+
+    if old.player == cfg.HLS_PLAYER || old.player == cfg.AUTO_PLAYER {
+        old.fully_preload_track = value(form, "FullyPreloadTrack") == ON
+        old.drm = value(form, "DRM") == ON
+    }
+
+    if a.cfg.restream { old.download_audio = value(form, "DownloadAudio") }
+
+    if old.player == cfg.HLS_PLAYER {
+        old.hls_audio = value(form, "HLSAudio")
+    } else if old.player == cfg.PROGRESSIVE_PLAYER {
+        old.progressive_audio = value(form, "ProgressiveAudio")
+    } else if old.player == cfg.RESTREAM_PLAYER {
+        old.restream_audio = value(form, "RestreamAudio")
+    } else if old.player == cfg.AUTO_PLAYER {
+        let auto = value(form, "AutoAudio")
+        old.hls_audio = auto.clone()
+        old.restream_audio = auto.clone()
+        if auto == cfg.AUDIO_AAC_HQ || auto == cfg.AUDIO_MP3 || (!a.cfg.account_tokens.is_empty() && auto == cfg.AUDIO_AAC) {
+            old.progressive_audio = auto.clone()
+        } else {
+            old.progressive_audio = cfg.AUDIO_MP3
+        }
+    }
+
+    if a.cfg.proxy_images { old.proxy_images = value(form, "ProxyImages") == ON }
+    old.parse_descriptions = value(form, "ParseDescriptions") == ON
+    old.search_suggestions = value(form, "SearchSuggestions") == ON
+    old.keep_player_focus = value(form, "KeepPlayerFocus") == ON
+    old.waveform = value(form, "Waveform") == ON
+    old.player = value(form, "Player")
+
+    set_prefs(mut c, old)
+    c.redirect(303, "/_/preferences")
+}
+
+pub fn reset(mut c: fiber.Ctx) needs { std.sys.Clock } {
+    set_cookie(mut c, "{}", "Lax")
+    c.redirect(303, "/_/preferences")
+}
+
+pub fn export_(a: app.State, mut c: fiber.Ctx) {
+    c.res.content_type = "application/json"
+    c.res.body.push_str("{\"Preferences\":")
+    get(a, c).push_json(mut c.res.body)
+    c.res.body.push_str("}")
+}
+
+fn decode_export(mut p: cfg.LoadedPreferences, c: std.json.Cursor) fails { std.json.Bad } {
+    if gostd.json.is_null(c)? { return }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        if gostd.json.key_is(f, "Preferences") { p.decode_into(f.value)? }
+    }
+}
+
+const TEXT_FIELDS: [str; 6] = ["Player", "DefaultAutoplayMode", "HLSAudio", "RestreamAudio", "ProgressiveAudio", "DownloadAudio"]
+const BOOL_FIELDS: [str; 11] = ["ProxyStreams", "FullyPreloadTrack", "ProxyImages", "ParseDescriptions", "AutoplayNextTrack", "AutoplayNextRelatedTrack", "ShowAudio", "SearchSuggestions", "KeepPlayerFocus", "Waveform", "DRM"]
+
+// type_error finds a value of the wrong type. .None: the file has a syntax error
+fn type_error(c: std.json.Cursor) -> Option<gostd.Err> fails { std.json.Bad } {
+    let k = c.kind()?
+    if !(k is .Object) { return .Some(gostd.json.mismatch(k, "value of type preferences.Export")) }
+    let it = c
+    while it.next_field()? is .Some(f) {
+        if !gostd.json.key_is(f, "Preferences") { continue }
+        k = f.value.kind()?
+        if !(k is .Object) { return .Some(gostd.json.mismatch(k, "struct field Export.Preferences of type cfg.Preferences")) }
+        let p = f.value
+        while p.next_field()? is .Some(g) {
+            k = g.value.kind()?
+            if k is .Null { continue }
+            for n in TEXT_FIELDS {
+                if gostd.json.key_is(g, n) && !(k is .Str) { return .Some(gostd.json.mismatch(k, "struct field Export.Preferences.$n of type string")) }
+            }
+            for n in BOOL_FIELDS {
+                if gostd.json.key_is(g, n) && !(k is .Bool) { return .Some(gostd.json.mismatch(k, "struct field Export.Preferences.$n of type bool")) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn import_(a: app.State, mut c: fiber.Ctx) needs { std.sys.Clock } fails { gostd.Err } {
+    let data = try { c.req.form_file("prefs")? } catch { fiber.FormError { msg } => fail gostd.err(msg) }
+    if std.bytes.trim_ascii(data).len() == 0 { fail gostd.err("EOF") }
+
+    let p = cfg.LoadedPreferences {}
+    try { decode_export(mut p, std.json.Cursor.new(data))? } catch {
+        e => {
+            let t: Option<gostd.Err> = (try type_error(std.json.Cursor.new(data))).ok() ?? .None
+            fail t ?? gostd.json.describe(e, data)
+        }
+    }
+
+    set_prefs(mut c, defaults(a.cfg.default_preferences, p))
+    c.redirect(303, "/_/preferences")
+}

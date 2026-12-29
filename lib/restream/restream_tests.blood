@@ -1,0 +1,26 @@
+namespace restream
+
+test "fix_duration writes the duration of the mvhd box" {
+    let d = b"....mvhd0123456789abcdefWXYZ!".to_vec()
+    fix_duration(mut d, 0x01020304)
+    assert d[4 + 20] == 1 && d[25] == 2 && d[26] == 3 && d[27] == 4 && d[28] == '!'
+}
+
+test "fix_duration does not write after the end" {
+    let d = b"mvhd0".to_vec()
+    fix_duration(mut d, 5)
+    assert d.len() == 5
+}
+
+test "has_moov finds the box" {
+    assert has_moov(b"\x00\x00\x00\x08ftyp\x00\x00\x00\x08moov")
+    assert !has_moov(b"\x00\x00\x00\x08styp\x00\x00\x00\x00moof")
+    assert !has_moov(b"\xff\xff\xff\xffstyp")
+}
+
+test "id3v2 frames" {
+    let t = id3v2.Tag {}
+    t.set_title("ab")
+    let b = t.bytes()
+    assert b.view_of() == b"ID3\x04\x00\x00\x00\x00\x00\x0eTIT2\x00\x00\x00\x04\x00\x00\x03ab\x00"
+}

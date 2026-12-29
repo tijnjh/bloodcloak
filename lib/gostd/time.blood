@@ -1,0 +1,104 @@
+namespace gostd.time
+
+// replica of the time package layouts that soundcloak uses
+
+pub struct Time {
+    pub year: i64,
+    pub month: u64,
+    pub day: u64,
+    pub hour: u64,
+    pub minute: u64,
+    pub second: u64,
+    // offset from UTC in minutes
+    pub offset: i64,
+}
+
+const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+fn num(s: str, at: u64, n: u64) -> Option<u64> {
+    if at + n > s.len() { return .None }
+    let v: u64 = 0
+    for i in at..at + n {
+        let c = s.byte(i)
+        if !std.text.is_ascii_digit(c) { return .None }
+        v = v * 10 + (c - '0').to_u64()
+    }
+    .Some(v)
+}
+
+fn is_leap(y: u64) -> bool { y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) }
+
+fn days_in(m: u64, y: u64) -> u64 {
+    match m {
+        2 => if is_leap(y) { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+// parse_rfc3339 = time.Parse(time.RFC3339, s)
+pub fn parse_rfc3339(s: str) -> Option<Time> {
+    if s.len() < 20 { return .None }
+    if s.byte(4) != '-' || s.byte(7) != '-' || s.byte(10) != 'T' || s.byte(13) != ':' || s.byte(16) != ':' { return .None }
+    let year = num(s, 0, 4)?
+    let month = num(s, 5, 2)?
+    let day = num(s, 8, 2)?
+    let hour = num(s, 11, 2)?
+    let minute = num(s, 14, 2)?
+    let second = num(s, 17, 2)?
+    if month < 1 || month > 12 || day < 1 || day > days_in(month, year) || hour > 23 || minute > 59 || second > 59 { return .None }
+    let i: u64 = 19
+    if (s.byte(i) == '.' || s.byte(i) == ',') && i + 1 < s.len() && std.text.is_ascii_digit(s.byte(i + 1)) {
+        i += 1
+        while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+    }
+    if i >= s.len() { return .None }
+    let offset: i64 = 0
+    if s.byte(i) == 'Z' {
+        if i + 1 != s.len() { return .None }
+    } else {
+        if s.byte(i) != '+' && s.byte(i) != '-' { return .None }
+        if i + 6 != s.len() || s.byte(i + 3) != ':' { return .None }
+        let h = num(s, i + 1, 2)?
+        let m = num(s, i + 4, 2)?
+        if h > 24 || m > 60 { return .None }
+        offset = (h * 60 + m).to_i64()
+        if s.byte(i) == '-' { offset = 0 - offset }
+    }
+    .Some(Time { year: year.to_i64(), month, day, hour, minute, second, offset })
+}
+
+fn weekday(t: Time) -> u64 {
+    // Zeller-like rule, 0 is sunday
+    let y = t.year
+    let m = t.month.to_i64()
+    if m < 3 { y -= 1 }
+    let k: [i64; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    let y2 = y + 400
+    ((y2 + y2 / 4 - y2 / 100 + y2 / 400 + k[t.month - 1] + t.day.to_i64()) % 7).to_u64()
+}
+
+fn two(v: u64) -> str { if v < 10 { "0$v" } else { "$v" } }
+
+fn four(v: i64) -> str {
+    let s = "$v"
+    while s.len() < 4 { s = "0$s" }
+    s
+}
+
+// format_long = Format("Monday, Jan 2, 2006 at 3:04pm")
+pub fn Time.format_long(t: Time) -> str {
+    let h = t.hour % 12
+    if h == 0 { h = 12 }
+    let ap = if t.hour >= 12 { "pm" } else { "am" }
+    "${DAYS[weekday(t)]}, ${MONTHS[t.month - 1]} ${t.day}, ${four(t.year)} at $h:${two(t.minute)}$ap"
+}
+
+// format_rfc1123z = Format(time.RFC1123Z)
+pub fn Time.format_rfc1123z(t: Time) -> str {
+    let d = DAYS[weekday(t)]
+    let sign = if t.offset < 0 { "-" } else { "+" }
+    let o = (if t.offset < 0 { 0 - t.offset } else { t.offset }).to_u64()
+    "${d[0..3]}, ${two(t.day)} ${MONTHS[t.month - 1]} ${four(t.year)} ${two(t.hour)}:${two(t.minute)}:${two(t.second)} $sign${two(o / 60)}${two(o % 60)}"
+}

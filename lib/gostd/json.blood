@@ -1,0 +1,168 @@
+namespace gostd.json
+
+// JSON helpers with the rules of goccy/go-json: null and missing keys give the zero value,
+// unknown keys are skipped
+
+pub fn text(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    if c.kind()? is .Null { return "" }
+    try { c.as_str()? } catch { e => {
+        // Go replaces a lone surrogate, the blood cursor refuses it
+        if !(c.kind()? is .Str) { fail e }
+        unquote_lossy(c.raw()?)
+    } }
+}
+
+fn hex4(r: [u8], at: u64) -> Option<u32> {
+    if at + 4 > r.len() { return .None }
+    let v: u32 = 0
+    for i in at..at + 4 {
+        let d = fasthttp.hex2int(r[i])?
+        v = v * 16 + d.to_u32()
+    }
+    .Some(v)
+}
+
+fn unquote_lossy(r: [u8]) -> str {
+    let o = std.bytes.Bytes.new()
+    let i: u64 = 1
+    while i + 1 < r.len() {
+        let c = r[i]
+        if c != '\\' {
+            o.push_byte(c)
+            i += 1
+            continue
+        }
+        let e = r[i + 1]
+        i += 2
+        match e {
+            'n' => o.push_byte('\n'),
+            't' => o.push_byte('\t'),
+            'r' => o.push_byte('\r'),
+            'b' => o.push_byte(8),
+            'f' => o.push_byte(12),
+            'u' => {
+                let v = hex4(r, i) ?? 0xfffd
+                i += 4
+                if v >= 0xd800 && v < 0xdc00 && i + 6 <= r.len() && r[i] == '\\' && r[i + 1] == 'u' && hex4(r, i + 2) is .Some(lo) && lo >= 0xdc00 && lo < 0xe000 {
+                    v = 0x10000 + (v - 0xd800) * 1024 + (lo - 0xdc00)
+                    i += 6
+                } else if v >= 0xd800 && v < 0xe000 {
+                    v = 0xfffd
+                }
+                o.push_scalar(v)
+            }
+            _ => o.push_byte(e),
+        }
+    }
+    std.text.from_utf8_lossy(o.view_of())
+}
+
+pub fn int(c: std.json.Cursor) -> i64 fails { std.json.Bad } {
+    if c.kind()? is .Null { 0 } else { c.as_i64()? }
+}
+
+pub fn uint(c: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    if c.kind()? is .Null { 0 } else { c.as_u64()? }
+}
+
+pub fn boolean(c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if c.kind()? is .Null { false } else { c.as_bool()? }
+}
+
+// number = json.Number: the text of the number
+pub fn number(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    match c.kind()? {
+        .Null => "",
+        .Str => c.as_str()?,
+        _ => std.text.from_utf8_lossy(c.raw()?),
+    }
+}
+
+pub fn is_null(c: std.json.Cursor) -> bool fails { std.json.Bad } { c.kind()? is .Null }
+
+pub fn str_list(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if is_null(c)? { return out }
+    let it = c
+    while it.next_elem()? is .Some(e) { out.push(text(e)?) }
+    out
+}
+
+pub fn key_is(f: std.json.Field, want: str) -> bool {
+    if f.key_eq(want) { return true }
+    std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(f.key_raw), want)
+}
+
+// push_string = the string encoder of go-json with HTML escapes
+pub fn push_string(mut o: std.bytes.Bytes, s: str) {
+    o.push_byte('"')
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c >= 0x20 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' && c != 0xe2 {
+            o.push_byte(c)
+            i += 1
+            continue
+        }
+        if c == 0xe2 {
+            if i + 2 < s.len() && s.byte(i + 1) == 0x80 && (s.byte(i + 2) == 0xa8 || s.byte(i + 2) == 0xa9) {
+                o.push_str(if s.byte(i + 2) == 0xa8 { r"\u2028" } else { r"\u2029" })
+                i += 3
+            } else {
+                o.push_byte(c)
+                i += 1
+            }
+            continue
+        }
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str(r"\n"),
+            '\r' => o.push_str(r"\r"),
+            '\t' => o.push_str(r"\t"),
+            _ => {
+                o.push_str(r"\u00")
+                o.push_hex(c.to_u64(), 2, .Lower)
+            }
+        }
+        i += 1
+    }
+    o.push_byte('"')
+}
+
+fn kind_name(k: std.json.Kind) -> str {
+    match k { .Null => "null", .Bool => "bool", .Number => "number", .Str => "string", .Array => "array", .Object => "object" }
+}
+
+// mismatch is the message of json.UnmarshalTypeError
+pub fn mismatch(k: std.json.Kind, into: str) -> gostd.Err { gostd.err("json: cannot unmarshal ${kind_name(k)} into Go $into") }
+
+fn literal(data: [u8], at: u64, word: str) -> str {
+    for i in 1..word.len() {
+        if at + i >= data.len() { return "unexpected EOF" }
+        if data[at + i] != word.byte(i) {
+            return "invalid character '${std.text.from_utf8_lossy(data[at + i..at + i + 1])}' in literal $word (expecting '${gostd.sub(word, i, i + 1)}')"
+        }
+    }
+    "invalid JSON"
+}
+
+// describe gives a syntax error in the words of encoding/json
+pub fn describe(e: std.json.Bad, data: [u8]) -> gostd.Err {
+    let at = e.at
+    while at < data.len() && (data[at] == ' ' || data[at] == '\n' || data[at] == '\t' || data[at] == '\r') { at += 1 }
+    if at >= data.len() { return gostd.err("unexpected EOF") }
+    let b = data[at]
+    let where_ = match e.expected {
+        "a JSON value" => {
+            if b == 't' { return gostd.err(literal(data, at, "true")) }
+            if b == 'f' { return gostd.err(literal(data, at, "false")) }
+            if b == 'n' { return gostd.err(literal(data, at, "null")) }
+            "looking for beginning of value"
+        }
+        "`:`" => "after object key",
+        "str" => "looking for beginning of object key string",
+        _ => "after object key:value pair",
+    }
+    gostd.err("invalid character '${std.text.from_utf8_lossy(data[at..at + 1])}' $where_")
+}

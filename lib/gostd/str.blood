@@ -1,0 +1,27 @@
+namespace gostd
+
+// sub gives an owned part of a text. bad bounds are clamped, so untrusted text cannot trap
+pub fn sub(s: str, from: u64, to: u64) -> str {
+    let end = s.floor_char_boundary(std.num.min(to, s.len()))
+    if from >= end { return "" }
+    let v: view str = s[s.floor_char_boundary(from)..end]
+    v.to_owned()
+}
+
+pub fn index(s: str, needle: str) -> Option<u64> { (try s.find(needle)).ok() }
+
+pub fn last_index(s: str, needle: str) -> Option<u64> { (try s.rfind(needle)).ok() }
+
+// replace_first = strings.Replace(s, from, to, 1)
+pub fn replace_first(s: str, from: str, to: str) -> str {
+    match index(s, from) {
+        .Some(i) => "${sub(s, 0, i)}$to${sub(s, i + from.len(), s.len())}",
+        .None => s.clone(),
+    }
+}
+
+pub fn lower(s: str) -> str {
+    let o = std.text.Builder.with_capacity(s.len())
+    o.push_str(s)
+    std.text.ascii_lower_str(o.finish())
+}

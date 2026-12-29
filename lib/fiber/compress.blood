@@ -1,0 +1,60 @@
+namespace fiber
+
+// middleware/compress with LevelBestSpeed. there is no brotli encoder in blood, so the order is zstd, gzip, deflate
+
+fn quality(ae: str, enc: str) -> f64 {
+    let star: f64 = 0.0
+    for part in ae.split(",") {
+        let name = part.trim()
+        let q: f64 = 1.0
+        if gostd.index(name, ";") is .Some(i) {
+            let p = gostd.lower(gostd.sub(name, i + 1, name.len())).replace(" ", "")
+            if p.starts_with("q=") { q = std.num.parse_f64(gostd.sub(p, 2, p.len())) ?? 0.0 }
+            name = gostd.sub(name, 0, i).trim()
+        }
+        if std.text.eq_ignore_ascii_case(name, enc) { return q }
+        if name == "*" { star = q }
+    }
+    star
+}
+
+// choose gives "" if the client accepts none
+fn choose(ae: str) -> str {
+    let best = ""
+    let q: f64 = 0.0
+    for e in ["zstd", "gzip", "deflate"] {
+        let v = quality(ae, e)
+        if v > q {
+            q = v
+            best = e.clone()
+        }
+    }
+    best
+}
+
+fn compressible(ct: str) -> bool {
+    ct == "" || ct.starts_with("text/") || ct.starts_with("application/") || ct.starts_with("image/svg")
+        || ct.starts_with("image/x-icon") || ct.starts_with("font/") || ct.starts_with("multipart/")
+}
+
+// compress runs after a handler that had no error
+pub fn Ctx.compress(mut c: Ctx) {
+    if c.res.sent { return }
+    let vary = c.res.get("Vary")
+    c.res.set("Vary", if vary == "" { "Accept-Encoding" } else { "$vary, Accept-Encoding" })
+
+    let s = c.res.status
+    if c.is_head() || s < 200 || s == 204 || s == 205 || s == 206 || s == 304 { return }
+    if c.header("Range") != "" || c.res.body.len() < 200 || c.res.content_encoding != "" || !compressible(c.res.content_type) { return }
+    let enc = choose(c.header("Accept-Encoding"))
+    if enc == "" { return }
+    let b = c.res.body.view_of()
+    let z = match enc {
+        "zstd" => std.compress.zstd.compress(b),
+        "gzip" => std.compress.gzip.compress_level(b, 1),
+        _ => std.compress.deflate.deflate_zlib_level(b, 1),
+    }
+    c.res.content_encoding = enc
+    c.res.body.clear()
+    c.res.body.push_bytes(z)
+}

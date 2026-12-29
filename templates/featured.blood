@@ -1,0 +1,22 @@
+namespace templates
+
+pub fn selection(mut o: std.bytes.Bytes, a: app.State, title: str, p: sc.Paginated<sc.Selection>) needs { http.Client } fails { gostd.Err } {
+    o.push_str("<h1>")
+    gostd.html.push_escape(mut o, title)
+    o.push_str("</h1><p class=\"count\">Got ")
+    o.push_str("${p.collection.len()}")
+    o.push_str(" selections</p>")
+    if !p.collection.is_empty() {
+        for s in p.collection {
+            if s.items.collection.is_empty() {
+                continue
+            }
+            o.push_str(" <h2>")
+            gostd.html.push_escape(mut o, s.title)
+            o.push_str("</h2>")
+            for pl in s.items.collection {
+                user_playlist_track_item(mut o, a, pl)?
+            }
+        }
+    }
+}

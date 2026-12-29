@@ -1,0 +1,92 @@
+namespace fiber
+
+// form values and uploaded files of a request body
+
+pub struct FormError { pub msg: str }
+
+struct Part {
+    name: str,
+    file: str,
+    data: Vec<u8>,
+}
+
+// media_param gives a parameter of a header value: name="value" or name=value
+fn media_param(v: str, name: str) -> str {
+    let low = gostd.lower(v)
+    let at: u64 = 0
+    loop {
+        let .Some(semi) = gostd.index(gostd.sub(low, at, low.len()), ";") else { return "" }
+        at += semi + 1
+        while at < v.len() && (v.byte(at) == ' ' || v.byte(at) == '\t') { at += 1 }
+        if !gostd.sub(low, at, low.len()).starts_with("$name=") { continue }
+        let rest = gostd.sub(v, at + name.len() + 1, v.len())
+        if rest.starts_with("\"") {
+            let o = std.bytes.Bytes.new()
+            let i: u64 = 1
+            while i < rest.len() && rest.byte(i) != '"' {
+                if rest.byte(i) == '\\' && i + 1 < rest.len() { i += 1 }
+                o.push_byte(rest.byte(i))
+                i += 1
+            }
+            return std.text.from_utf8_lossy(o.view_of())
+        }
+        return gostd.sub(rest, 0, gostd.index(rest, ";") ?? rest.len()).trim()
+    }
+}
+
+fn boundary(ct: str) -> str {
+    if gostd.lower(ct).starts_with("multipart/form-data") { media_param(ct, "boundary") } else { "" }
+}
+
+fn parse_multipart(b: [u8], bound: str) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let mark = "--$bound"
+    let .Some(first) = fasthttp.index_bytes(b, mark, 0) else { return out }
+    let at = first + mark.len()
+    loop {
+        // "--" ends the form
+        if at + 2 > b.len() || (b[at] == '-' && b[at + 1] == '-') { return out }
+        let .Some(nl) = fasthttp.index_bytes(b, "\r\n", at) else { return out }
+        let head = nl + 2
+        let .Some(end) = fasthttp.index_bytes(b, "\r\n$mark", head) else { return out }
+        let head_end = fasthttp.index_bytes(b, "\r\n\r\n", nl) ?? end
+        if head_end < end {
+            let p = Part { name: "", file: "", data: b[head_end + 4..std.num.max(end, head_end + 4)].to_vec() }
+            for l in std.text.from_utf8_lossy(b[nl..head_end]).split("\r\n") {
+                if gostd.lower(l).starts_with("content-disposition:") {
+                    p.name = media_param(l, "name")
+                    p.file = media_param(l, "filename")
+                }
+            }
+            out.push(move p)
+        }
+        at = end + 2 + mark.len()
+    }
+}
+
+// form_values = the values that Bind().Form sees
+pub fn Request.form_values(r: Request) -> Vec<Header> {
+    let ct = r.header("Content-Type")
+    let out: Vec<Header> = []
+    let bound = boundary(ct)
+    if bound != "" {
+        for p in parse_multipart(r.body, bound) {
+            if p.file == "" { out.push(Header { name: p.name.clone(), value: std.text.from_utf8_lossy(p.data) }) }
+        }
+    } else if gostd.lower(ct).starts_with("application/x-www-form-urlencoded") {
+        for kv in fasthttp.Args.parse(r.body).args {
+            out.push(Header { name: std.text.from_utf8_lossy(kv.key), value: std.text.from_utf8_lossy(kv.value) })
+        }
+    }
+    out
+}
+
+// form_file = Ctx.FormFile
+pub fn Request.form_file(r: Request, name: str) -> Vec<u8> fails { FormError } {
+    let bound = boundary(r.header("Content-Type"))
+    if bound == "" { fail FormError { msg: "fasthttp: request content-type has bad boundary or is not multipart/form-data" } }
+    for p in parse_multipart(r.body, bound) {
+        if p.name == name && p.file != "" { return p.data.clone() }
+    }
+    fail FormError { msg: "fasthttp: there is no uploaded file associated with the given key" }
+}

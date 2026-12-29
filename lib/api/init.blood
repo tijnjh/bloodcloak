@@ -1,0 +1,44 @@
+namespace api
+
+fn under(p: str, prefix: str) -> bool { p.len() > prefix.len() && p.starts_with(prefix) }
+
+fn allowed(p: str) -> bool {
+    p == "/tracks" || p == "/search" || p == "/resolve" || p == "/mixed-selections" || p == "/charts/selections"
+        || under(p, "/users/") || under(p, "/media/") || under(p, "/tracks/") || under(p, "/search/")
+        || under(p, "/playlists/") || under(p, "/featured_tracks/")
+}
+
+pub fn v2(a: app.State, mut c: fiber.Ctx) needs { http.Client } fails { gostd.Err } {
+    let path = std.text.from_utf8_lossy(c.req.uri.path)
+    let p = gostd.sub(path, 9, path.len())
+    if !allowed(p) {
+        c.send_status(404)
+        return
+    }
+
+    // api-v2 only has gzip, so we use only gzip
+    let gzip = gostd.lower(c.header("Accept-Encoding")).contains("gzip")
+    let req = fasthttp.Request { uri: c.req.uri.clone() }
+    req.set("User-Agent", a.cfg.user_agent)
+    req.set("Accept-Encoding", "gzip, deflate, br, zstd")
+    if a.cfg.use_tokens_in_api { sc.authorize(a, mut req) }
+
+    req.uri.scheme = "https"
+    req.uri.host = sc.API
+    req.uri.query_touched = true
+    if !req.uri.query_args.has("client_id") { req.uri.set_arg("client_id", a.id()) }
+    req.uri.set_path_str(p)
+
+    c.buffer(req)?
+
+    // very big shame on you for not even implementing gzip compression
+    // the Content-Encoding header stays, as in the original
+    if !gzip && c.res.content_encoding == "gzip" {
+        let b = c.res.body.view_of().to_vec()
+        try {
+            let plain = fasthttp.uncompress("gzip", b)?
+            c.res.body.clear()
+            c.res.body.push_bytes(plain)
+        } catch { fasthttp.BadEncoding { .. } => () }
+    }
+}
