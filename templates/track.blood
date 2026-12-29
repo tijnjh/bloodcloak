@@ -150,7 +150,7 @@ pub fn track_embed(a: app.State, prefs: cfg.Preferences, t: sc.Track, p: Playbac
         <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <link rel="stylesheet" href="/_/static/global.css">
+            <link rel="stylesheet" href="/_/static/global.css?v=${cfg.COMMIT}">
             <title>bloodcloak</title>
         </head>
         <body class="embed">
